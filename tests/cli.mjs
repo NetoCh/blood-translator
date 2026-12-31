@@ -42,9 +42,15 @@ const cases = [
   ["file that isn't there", {}, ["gone.ts"], "", 2, "There is no gone.ts"],
   ["broken package.json", { "package.json": "{", "index.ts": hi }, [], "", 2, "package.json"],
   ["every missing part at once", { "index.ts": "import fs from 'fs';\nimport './b.ts';\nimport http from 'node:http';\nimport 'not-there';\nfs.existsSync(''); http.get('');", "b.ts": "import { readFileSync } from 'fs';\nlet x = ;" , "c.ts": hi }, [], "", 2,
-    "index.ts:1:16: blood-translator cannot translate Node's \"fs\"", "index.ts:4:8: cannot find 'not-there'", "Parts of Node it needs: fs (1 place), http (1 place)", "b.ts:2:9", "for 4 reasons"],
+    "index.ts:1:16: blood-translator cannot translate Node's \"fs\"", "index.ts:4:8: cannot find 'not-there'", "Parts of Node it needs: fs (1 place), http (1 place)", "b.ts:2:9", "because of 4 places"],
+  ["problems of different kinds together", { "index.ts": "import fs from 'fs';\nimport defer * as d from './d.js';\nimport css from './x.css' with { type: 'css' };\nimport { gone } from './d.js';\nexport * from 'os';\nconsole.log(fs, d, css, gone);", "d.js": "import { a, b } from './all.js'; import broken from './broken.js'; import(name); console.log(a, b, broken);", "all.js": "export * from 'path';", "broken.js": "let x = ;\nimport 'http';" }, [], "", 2,
+    "because of 8 places", "index.ts:1:16: blood-translator cannot translate Node's \"fs\"", "index.ts:2:1: blood-translator cannot translate `import defer`", "for \"./x.css\"", "d.js has no export named \"gone\"", "Node's \"os\"", "broken.js:1:9: Unexpected token", "Node's \"path\""],
+  ["compiled packages", { "index.js": "console.log(require('./a.node'));", "a.node": "MZ\u0000", "package.json": {} }, [], "", 2, "a.node: Compiled code"],
+  ["places in older files", { "index.js": "const fs = require('fs'); module.exports = 1;", "package.json": {} }, [], "", 2, "index.js:1:20: blood-translator"],
   ["what isn't available", { "index.js": "if (typeof fetch === 'undefined') console.log(process.argv);" }, [], "", 0, "process in index.js", "but see above"],
   ["type errors", { "index.ts": "const a: number = 'x'; console.log(a);" }, [], "", 0, "1 type error, translated anyway", "index.ts:1:7"],
+  ["strict settings of a project", { "tsconfig.json": { compilerOptions: { strict: true, noUncheckedIndexedAccess: true, exactOptionalPropertyTypes: true, experimentalDecorators: true, useDefineForClassFields: false } }, "index.ts": "const a = [1]; console.log(a[0]);" }, [], "", 0, "1 file can be translated."],
+  ["loose settings of a project", { "tsconfig.json": { compilerOptions: { strict: false } }, "index.ts": "const a = [1]; console.log(a[0]);" }, [], "", 0, "1 file can be translated."],
   ["two files", { "a.ts": hi, "b.ts": hi }, ["a.ts", "b.ts"], "", 2, "Name one file"],
   ["unknown option", { "a.ts": hi }, ["a.ts", "--fast"], "", 2, "doesn't know --fast"],
 ];
@@ -80,7 +86,21 @@ const linked = project({
   "node_modules/.pnpm/a@1/node_modules/b/package.json": { type: "module", exports: "./b.js" }, "node_modules/.pnpm/a@1/node_modules/b/b.js": "export const b = 1;",
 });
 symlinkSync(join(linked, "node_modules/.pnpm/a@1/node_modules/a"), join(linked, "node_modules/a"));
-let r = await run(linked, "check");
+const problems = project({ "package.json": { name: "p", type: "module" }, "index.js": "import 'fs'; import 'a|b'; import 'pkg'; import { no } from './e.js'; console.log(process.argv, no);", "e.js": "export {};", "x/old.txt": "mine", "node_modules/pkg/package.json": { main: "p.js" }, "node_modules/pkg/p.js": "require('fs');" });
+let r = await run(problems, "check", "--report", "out/r.md");
+const page = readFileSync(join(problems, "out/r.md"), "utf8");
+check("report", r.code === 2 && r.err.includes("Report: out/r.md") && ["in p\n", "| Node's \"fs\" module | 1 | 1 |", "| cannot find 'a\\|b' | 1 | 0 |", "- `index.js:1:8`", "### e.js has no export named \"no\"", "- `node_modules/pkg/p.js:1:9`", "### process\n\n- `index.js`"].every((t) => page.includes(t)), r.err + page);
+r = await run(problems, "check", "--report", "r.json");
+const data = JSON.parse(readFileSync(join(problems, "r.json"), "utf8"));
+check("report as JSON", r.code === 2 && data.translatable === false && data.files === 3 && data.stops[0].places[0].line === 1 && data.stops[0].places.length === 2 && data.mayFail[0].name === "process", JSON.stringify(data));
+r = await run(problems, "check", "--report", "x/old.txt");
+check("report keeps other files", r.code === 2 && readFileSync(join(problems, "x/old.txt"), "utf8") === "mine" && r.err.includes("is no report"), r.err);
+r = await run(problems, "check", "--report", "x");
+check("report keeps a folder", r.code === 2 && r.err.includes("is a folder"), r.err);
+writeFileSync(join(problems, "index.js"), hi);
+r = await run(problems, "check", "--report", "out/r.md");
+check("report again, without problems", r.code === 0 && readFileSync(join(problems, "out/r.md"), "utf8").includes("Nothing. The project can be translated."), r.err);
+r = await run(linked, "check");
 check("linked packages", r.code === 0 && r.err.includes("3 files can be translated"), r.err);
 r = await run(top, "--help");
 check("help", r.code === 0 && r.out.includes("blood-translator check"), r.out + r.err);

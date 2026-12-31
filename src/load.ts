@@ -107,24 +107,31 @@ function newer(n: ts.Node): boolean {
 /** TypeScript doesn't allow `a?.#b`, but JavaScript does. */
 const isWrong = (d: ts.Diagnostic): boolean => d.code !== 18030;
 
-/** A file that is JavaScript already. */
-export function parsed(file: string, text: string): Loaded {
-  const js = toTree(file, text), wrong = (js as unknown as { parseDiagnostics: ts.Diagnostic[] }).parseDiagnostics.find(isWrong);
-  if (wrong) throw new Refused(`${file}: ${ts.flattenDiagnosticMessageText(wrong.messageText, " ")}`);
-  return { js, problems: [], where(node) { const at = js.getLineAndCharacterOfPosition(node.getStart(js)); return `${file}:${at.line + 1}:${at.character + 1}`; } };
+const mistake = (js: ts.SourceFile): ts.Diagnostic | undefined => (js as unknown as { parseDiagnostics: ts.Diagnostic[] }).parseDiagnostics.find(isWrong);
+function spot(js: ts.SourceFile, d: ts.Diagnostic | undefined, added: number): string {
+  if (d?.start === undefined) return "";
+  const at = js.getLineAndCharacterOfPosition(d.start);
+  return `:${at.line + 1}:${Math.max(1, at.character + 1 - (at.line ? 0 : added))}`;
+}
+
+/** A file that is JavaScript already. `added` is how much stands before the file's own text, on its first line. */
+export function parsed(file: string, text: string, added = 0): Loaded {
+  const js = toTree(file, text, added), wrong = mistake(js);
+  if (wrong) throw new Refused(`${file}${spot(js, wrong, added)}: ${ts.flattenDiagnosticMessageText(wrong.messageText, " ")}`);
+  return { js, problems: [], where(node) { const at = js.getLineAndCharacterOfPosition(node.getStart(js)); return `${file}:${at.line + 1}:${at.character + 1 - (at.line ? 0 : added)}`; } };
 }
 
 /** `await` outside functions is only read as such in modules, and a file may be one without importing or exporting anything. */
 const asModule = { languageVersion: ts.ScriptTarget.ESNext, setExternalModuleIndicator: (f: ts.SourceFile): void => { (f as unknown as { externalModuleIndicator: boolean }).externalModuleIndicator = true; } };
 
-function toTree(file: string, text: string): ts.SourceFile {
+function toTree(file: string, text: string, added = 0): ts.SourceFile {
   const js = ts.createSourceFile(file.replace(/\.[cm]?[jt]sx?$/, "") + ".js", text, asModule, true, ts.ScriptKind.JS);
   const wrong = syntaxProblem(js);
-  if (wrong) throw new Refused(`${file}: ${wrong}`);
+  if (wrong) throw new Refused(`${file}${spot(js, mistake(js), added)}: ${wrong}`);
   const names = staticConstructors(js);
   if (!names.length) return js;
   for (const at of names.reverse()) text = `${text.slice(0, at)}["constructor"]${text.slice(at + "constructor".length)}`;
-  return toTree(file, text);
+  return toTree(file, text, added);
 }
 
 /** TypeScript takes a static method called `constructor` for the real one. */

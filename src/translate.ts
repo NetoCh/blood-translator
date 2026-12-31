@@ -14,9 +14,15 @@ export const library = join(runtime, "library.ts");
 export interface Translated {
   blood: Map<string, string>;
   problems: string[]; // type errors
+  own: string[]; // type errors in our own runtime files: only for our tests, as a project's stricter settings find some too
   files: string[];
   /** What Node has and translated programs don't, with the files that use it. */
   lacking: Map<string, string[]>;
+}
+
+/** Everything that stops a translation. */
+export class Untranslatable extends Refused {
+  constructor(readonly reasons: string[], readonly files: string[], readonly lacking: Map<string, string[]>) { super(reasons.join("\n")); }
 }
 
 /** Names of Node and browsers that nothing here provides. A program only fails when it gets to one of them. */
@@ -26,10 +32,9 @@ const absent = new Set(("process Buffer fetch Request Response Headers FormData 
 
 export function translate(files: string[]): Translated {
   const blood = new Map<string, string>(), lacking = new Map<string, string[]>(), refused: string[] = [], units: ProgramUnit[] = [], taken = new Set(["main"]);
-  const { modules } = gather([library, ...files]);
+  const { modules } = gather([library, ...files], undefined, refused);
   for (const m of modules) {
     const ours = m.file.startsWith(runtime);
-    if (ours && m.loaded.problems.length) throw new Error(m.loaded.problems.join("\n"));
     let name = (ours ? "ts2b_" : "") + bloodName(basename(m.file).replace(/\.\w+$/, ""));
     for (let i = 2; taken.has(name); i++) name = `${name.replace(/_\d+$/, "")}_${i}`;
     taken.add(name);
@@ -40,13 +45,15 @@ export function translate(files: string[]): Translated {
         if (absent.has(used) && !lacking.get(used)?.includes(m.file)) lacking.set(used, [...lacking.get(used) ?? [], m.file]);
       units.push(unit);
     } catch (e) {
-      if (!(e instanceof Refused)) throw e;
-      refused.push(e.message);
+      if (ours) throw e;
+      refused.push(e instanceof Refused ? e.message : `${m.file}: blood-translator broke on this file (${(e as Error).message})`);
     }
   }
-  if (refused.length) throw new Refused(refused.join("\n"));
+  const used = modules.map((m) => m.file).filter((f) => !f.startsWith(runtime));
+  if (refused.length) throw new Untranslatable(refused.flatMap((r) => r.split(/\n(?=\/)/)), used, lacking); // one message may list several, and some have several lines
   blood.set("main.blood", emitMain(units, files.length > 1));
-  return { blood, problems: modules.flatMap((m) => m.loaded.problems), files: modules.map((m) => m.file).filter((f) => !f.startsWith(runtime)), lacking };
+  const wrong = (ours: boolean): string[] => modules.filter((m) => m.file.startsWith(runtime) === ours).flatMap((m) => m.loaded.problems);
+  return { blood, problems: wrong(false), own: wrong(true), files: used, lacking };
 }
 
 /** Translates one file. Its functions get the numbers from `firstId` on. */

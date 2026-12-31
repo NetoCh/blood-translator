@@ -5,7 +5,8 @@ import { createHash } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { Refused } from "./load.js";
 import { findStart } from "./project.js";
-import { translate, work, writeWorkspace, type Translated } from "./translate.js";
+import { freeForReport, group, writeReport } from "./report.js";
+import { Untranslatable, translate, work, writeWorkspace, type Translated } from "./translate.js";
 
 const say = (text: string): void => console.error(text);
 /** Paths under the current folder without that folder. */
@@ -17,16 +18,17 @@ function list(lines: string[]): void {
   if (lines.length > SHOWN) say(`  … and ${lines.length - SHOWN} more. --all shows them.`);
 }
 
-interface Asked { path: string; out: string; dir: string; release: boolean; all: boolean }
+interface Asked { path: string; out: string; dir: string; release: boolean; all: boolean; report: string }
 class Wrong extends Error {}
 
 function read(command: string, words: string[]): Asked {
-  const asked: Asked = { path: "", out: "", dir: "", release: false, all: false };
+  const asked: Asked = { path: "", out: "", dir: "", release: false, all: false, report: "" };
   for (let i = 0; i < words.length; i++) {
     const w = words[i], value = (): string => words[++i] ?? wrong(`${w} needs a name after it`);
     if (command === "build" && (w === "-o" || w === "--output")) asked.out = value();
     else if (command === "build" && w === "--out-dir") asked.dir = value();
     else if (command !== "check" && w === "--release") asked.release = true;
+    else if (command === "check" && w === "--report") asked.report = value();
     else if (w === "--all") asked.all = true;
     else if (w === "--") wrong("Translated programs can't read words from the command line yet");
     else if (w.startsWith("-")) wrong(`${command} doesn't know ${w}`);
@@ -54,17 +56,24 @@ function go(command: "build" | "run" | "check", asked: Asked): number {
   // Find out about a name that can't be used before minutes of work.
   const program = command === "build" ? resolve(asked.out || start.name) : "";
   if (program) free(program);
+  const report = asked.report && resolve(asked.report);
+  if (report) freeForReport(report);
+  const save = (files: string[], reasons: string[], lacking: Map<string, string[]>): void => {
+    if (!report) return;
+    writeReport(report, { project: start.name, start: start.file, files: files.length, reasons, lacking }, short);
+    say(`Report: ${short(report)}`);
+  };
 
   let made: Translated;
   try { made = translate([start.file]); }
   catch (e) {
-    if (!(e instanceof Refused)) throw e;
-    const all = e.message.split(/\n(?=\/)/); // some messages have several lines
-    say(`This can't be translated yet, for ${count(all.length, "reason")}:`);
+    if (!(e instanceof Untranslatable)) throw e;
+    const all = e.reasons;
+    say(`This can't be translated yet, because of ${count(all.length, "place")}:`);
     list(asked.all ? [all.join("\n")] : all);
-    const modules = new Map<string, number>();
-    for (const [, m] of e.message.matchAll(/cannot translate Node's "([^"]+)" module/g)) modules.set(m, (modules.get(m) ?? 0) + 1);
-    if (modules.size) say(`Parts of Node it needs: ${[...modules].sort((a, b) => b[1] - a[1]).map(([m, n]) => `${m} (${count(n, "place")})`).join(", ")}`);
+    const modules = group(all).flatMap((r) => { const m = /^Node's "([^"]+)" module$/.exec(r.reason); return m ? [`${m[1]} (${count(r.places.length, "place")})`] : []; });
+    if (modules.length) say(`Parts of Node it needs: ${modules.join(", ")}`);
+    save(e.files, all, e.lacking);
     return 2;
   }
   if (made.problems.length) {
@@ -77,6 +86,7 @@ function go(command: "build" | "run" | "check", asked: Asked): number {
   }
   if (command === "check") {
     say(`${count(made.files.length, "file")} can be translated${made.lacking.size ? ", but see above" : ""}.`);
+    save(made.files, [], made.lacking);
     return 0;
   }
 

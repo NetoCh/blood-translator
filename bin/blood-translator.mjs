@@ -21,6 +21,8 @@ as src/index.ts and main.ts.
   --release         A faster program that takes longer to build (build, run)
   -o NAME           What to call the program (build)
   --out-dir FOLDER  Where to put the Blood code (build)
+  --report FILE     Save everything that can't be translated to a file, grouped by
+                    reason; as JSON if the name ends in .json (check)
   --all             Show every message instead of the first 30
   --version, --help
 `;

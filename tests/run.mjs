@@ -27,7 +27,8 @@ for (const name of cases) {
 if (good.length) {
   const dir = join(work, "build", "tests"), js = join(work, "build", "tests-js"), program = join(work, "out", "tests");
   mkdirSync(js, { recursive: true });
-  const { blood } = translate(good.map(source));
+  const { blood, own } = translate(good.map(source));
+  if (own.length) throw new Error(`Type errors in runtime/:\n${own.join("\n")}`);
   writeWorkspace(dir, blood);
   const t = Date.now();
   if (process.env.CHECK_ONLY) {

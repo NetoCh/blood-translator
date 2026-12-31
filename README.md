@@ -25,7 +25,8 @@ In the folder of a project:
 
 | Command | What it does |
 |---|---|
-| `blood-translator check` | Says whether the project can be translated, and lists everything that is missing. Changes nothing. Takes seconds, or under a minute with hundreds of files in a Windows folder |
+| `blood-translator check` | Says whether the project can be translated, and lists everything that is missing. Changes nothing. Takes seconds, about a minute with hundreds of files in a Windows folder, a few minutes with thousands |
+| `blood-translator check --report FILE` | Also saves that list to a file, grouped by reason, with your code and npm packages counted apart. It is Markdown, or JSON when the name ends in `.json` |
 | `blood-translator run` | Builds the project and runs it |
 | `blood-translator build` | Builds a Linux program next to the project. `--release` makes a faster one, `-o NAME` names it |
 
