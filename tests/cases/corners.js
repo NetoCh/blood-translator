@@ -17,7 +17,14 @@ console.log(C.constructor(), new C().made, Object.hasOwn(C, "constructor"));
 class D extends C { static async constructor() {} }
 console.log(new D().made, D.constructor.name);
 
-const seen = [], tag = (t) => { seen.push(t[0], t.raw[0]); return tag; };
+class E extends C { constructor() {} }
+class F extends C { constructor() { return { other: true }; } }
+class G extends C { constructor() { try { return 1; } finally { seen.push("left"); } } }
+class H extends C { constructor() { super(); try { return 0; } catch { return; } } }
+const seen = [];
+for (const X of [E, F, G, H, C]) try { console.log(new X()); } catch (e) { console.log(e.name); }
+
+const tag = (t) => { seen.push(t[0], t.raw[0]); return tag; };
 tag`x``y``\u{g``\01``fine\n`;
 console.log(seen);
 const parts = (t, ...v) => [t, ...v];

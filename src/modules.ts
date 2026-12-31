@@ -84,6 +84,8 @@ export function gather(entries: string[], given: (file: string) => string | null
         const names = s.exportClause && ts.isNamedExports(s.exportClause) ? s.exportClause.elements : [];
         if (!s.moduleSpecifier && !names.length) continue; // `export {}` only marks a file as a module
         raw.linked = true;
+        for (const e of names) for (const n of [e.name, e.propertyName]) if (n && ts.isStringLiteral(n) && (/[\uD800-\uDFFF]/u.test(n.text) || n === (e.propertyName ?? e.name) && !s.moduleSpecifier))
+          throw new Refused(`${raw.file}: ${n.getText(js)} cannot be exported`);
         if (!s.moduleSpecifier) { for (const e of names) raw.own.set(gives(e.name.text), (e.propertyName ?? e.name).text); continue; }
         const from = must(raw, s.moduleSpecifier);
         if (!s.exportClause) raw.all.push(from);

@@ -58,6 +58,7 @@ function given(file) {
   let text = texts.get(file);
   if (text !== undefined) return text;
   text = readFileSync(file, "utf8");
+  if (/^negative:/m.test(text) && /\busing\b/.test(text)) return null; // read as a program is, because wrong uses of `using` are only found while checking types
   if (/\busing\b|\baccessor\b|(^|\s)@[\w(]/m.test(text.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "")))
     text = ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2024, module: ts.ModuleKind.ESNext }, fileName: "test.ts" }).outputText;
   texts.set(file, text);

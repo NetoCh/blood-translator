@@ -60,11 +60,20 @@ pub fn check_first_super(mut vm: web_js.Vm, old: web_js.Value) -> () fails { web
     if !(old is .Uninitialized) { fail reference_error(mut vm, "Super constructor may only be called once") }
 }
 /// What `new` gives for a derived class: an object the constructor returned, or `this`.
-pub fn derived_result(mut vm: web_js.Vm, returned: web_js.Value, this: web_js.Value) -> web_js.Value fails { web_js.ExecError } {
+/// A `return` may stand in a `try`, whose `catch` must not see what is wrong with it, so that is kept until the constructor ended.
+pub fn derived_result(mut vm: web_js.Vm, returned: web_js.Value, this: web_js.Value) -> web_js.Value {
     if web_js.is_js_object_like(returned) { return returned }
-    if !(returned is .Undefined) { fail type_error(mut vm, "Derived constructors may only return object or undefined") }
-    check_ready(mut vm, this, "this")?
+    let checked: Result<(), web_js.ExecError> = try {
+        if !(returned is .Undefined) { fail type_error(mut vm, "Derived constructors may only return object or undefined") }
+        check_ready(mut vm, this, "this")?
+    }
+    if checked is .Err(.JsThrow(e)) { vm.kept.late = .Some(e) }
     this
+}
+pub fn derived_end(mut vm: web_js.Vm, made: web_js.Value) -> web_js.Value fails { web_js.ExecError } {
+    let .Some(e) = vm.kept.late else { return made }
+    vm.kept.late = .None
+    fail web_js.ExecError.JsThrow(e)
 }
 
 priv fn super_base(mut vm: web_js.Vm, callee: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {

@@ -167,6 +167,8 @@ pub struct Kept {
     /// Promises that failed while nothing was waiting for them.
     pub rejected: Vec<PromiseId> = []
     pub modules: Vec<Module> = []
+    /// What was wrong with the value a subclass constructor returned, until it has ended.
+    pub late: Option<Value> = .None
     /// The rules of the computer's time zone, and the order of words, once something needed them.
     pub zone: Option<TzZoneParsed> = .None
     pub order: Option<Order> = .None

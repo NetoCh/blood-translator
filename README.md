@@ -38,6 +38,7 @@ On a new computer, run `scripts/setup.sh` once. It downloads Blood, Clang, blood
 | `scripts/bench.sh` | Times everyday jobs in Node and Blood |
 | `scripts/profile.sh PROGRAM` | Shows where a program spends its time |
 | `scripts/test262.sh --every 60` | Runs every 60th strict-mode language test of Test262 through the translator |
+| `scripts/test262.sh --batch 800` | Runs all of them, in about 40 minutes. `--again RESULTS.json` then builds only those that didn't pass |
 
 The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-30-ts2blood-design.md), the plan in
 [docs/superpowers/plans](docs/superpowers/plans/2026-12-30-ts2blood.md).

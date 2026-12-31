@@ -419,7 +419,7 @@ class FnLower {
   /** `this` in a derived constructor, or a hole if `super()` hasn't run. */
   private selfNow(): Atom {
     const b = this.fn.bindings.get(hidden.this)!;
-    return this.lives(b) === "engine" ? this.value("load", [this.scope, text("this")]) : local(b.local);
+    return this.lives(b) === "engine" ? this.value("load", [this.scope, text("this")]) : b.local ? local(b.local) : { a: "hole" };
   }
   returnValue(e: ts.Expression | undefined): void {
     const v = e ? this.expr(e) : undef;

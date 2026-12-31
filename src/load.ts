@@ -67,7 +67,9 @@ export function open(files: string[]): Opened {
       if (!source || source.isDeclarationFile || (/\.[cm]?js$/.test(file) && !newer(source))) return parsed(file, readFileSync(file, "utf8"));
       const syntax = program.getSyntacticDiagnostics(source);
       if (syntax.length) throw new Refused(syntax.map(show).join("\n"));
-      const problems = program.getSemanticDiagnostics(source).map(show);
+      const found = program.getSemanticDiagnostics(source), broken = found.find((d) => never.has(d.code));
+      if (broken) throw new Refused(show(broken));
+      const problems = found.map(show);
       let js = "", map = "";
       program.emit(source, (name, data) => { if (name.endsWith(".map")) map = data; else js = data; });
       const lowered = toTree(file, js), lines = decodeMap(JSON.parse(map).mappings);
@@ -85,6 +87,9 @@ export function open(files: string[]): Opened {
     },
   };
 }
+
+/** Found while checking types, but no JavaScript either: `using x;`, and a value in the head of `for...of`. */
+const never = new Set([1155, 1190]);
 
 /** True for JavaScript with decorators, `accessor` or `using`, which TypeScript lowers. */
 function newer(n: ts.Node): boolean {
