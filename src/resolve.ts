@@ -1,6 +1,6 @@
 // Finds the file an import means, the way Node does, but preferring a `.ts` file next to a `.js` name.
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, resolve as absolute } from "node:path";
+import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve as absolute } from "node:path";
 
 export type Found = { file: string } | { builtin: string } | null;
 
@@ -46,15 +46,41 @@ function manifest(dir: string): Manifest | null {
   let m = manifests.get(dir);
   if (m === undefined) {
     const file = join(dir, "package.json");
-    try { m = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as Manifest : null; } catch { m = null; }
+    try { m = isFile(file) ? JSON.parse(readFileSync(file, "utf8")) as Manifest : null; } catch { m = null; }
     manifests.set(dir, m);
   }
   return m;
 }
 
-const found = (file: string | null): Found => file ? { file } : null;
-const isFolder = (p: string): boolean => existsSync(p) && statSync(p).isDirectory();
-const isFile = (p: string): boolean => existsSync(p) && statSync(p).isFile();
+/** Like Node, uses the place a link leads to: pnpm keeps what a package needs next to the real one. */
+const found = (file: string | null): Found => file ? { file: real(file) } : null;
+/** Every question to the disk is asked once: from WSL, Windows folders take milliseconds to answer. */
+export function once<T>(ask: (path: string) => T): (path: string) => T {
+  const known = new Map<string, T>();
+  return (path) => { let a = known.get(path); if (a === undefined) known.set(path, a = ask(path)); return a; };
+}
+export const real = once((p) => realpathSync.native(p));
+type Kind = "file" | "folder" | "none";
+const look = (p: string): Kind => { const s = statSync(p, { throwIfNoEntry: false }); return s?.isFile() ? "file" : s?.isDirectory() ? "folder" : "none"; };
+/** What is in a folder, by lower-case name too. A whole list takes hardly longer than one question. */
+const listed = once((dir): { exact: Map<string, Kind | "link">; lower: Set<string> } | null => {
+  try {
+    const all = readdirSync(dir, { withFileTypes: true });
+    return { exact: new Map(all.map((e) => [e.name, e.isFile() ? "file" : e.isDirectory() ? "folder" : "link"])), lower: new Set(all.map((e) => e.name.toLowerCase())) };
+  } catch { return null; }
+});
+const kind: (path: string) => Kind = once((path): Kind => {
+  const p = absolute(path), dir = dirname(p), name = basename(p);
+  if (dir === p) return look(p);
+  if (kind(dir) !== "folder") return "none";
+  const list = listed(dir);
+  if (!list) return look(p); // a folder that may be entered but not listed
+  const found = list.exact.get(name);
+  // Windows finds `Main.ts` as `main.ts` too, so only the disk can tell.
+  return found === undefined ? list.lower.has(name.toLowerCase()) ? look(p) : "none" : found === "link" ? look(p) : found;
+});
+export const isFolder = (p: string): boolean => kind(p) === "folder";
+export const isFile = (p: string): boolean => kind(p) === "file";
 
 function asFile(path: string): string | null {
   const typed = path.replace(/\.([cm]?)js(x?)$/, ".$1ts$2");

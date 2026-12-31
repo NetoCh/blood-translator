@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { Script } from "node:vm";
+import { isFile, isFolder, real } from "./resolve.js";
 
 export interface Loaded {
   js: ts.SourceFile;
@@ -55,6 +56,7 @@ export interface Opened {
 /** Reads and type-checks the files of a program together with everything they import. */
 export function open(files: string[]): Opened {
   const chosen = settings(files[files.length - 1]), host = ts.createCompilerHost(chosen, true);
+  Object.assign(host, { fileExists: isFile, directoryExists: isFolder, realpath: real });
   const program = ts.createProgram([globals, ...files], chosen, host);
   return {
     alias: (from) => (spec) => {

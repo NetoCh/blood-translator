@@ -1,28 +1,48 @@
 # blood-translator
 
-Translates TypeScript and JavaScript to readable [Blood](https://github.com/anomalyco/blood) code and builds a program from it.
-The program gives the same output as Node, except where [Limits](#limits) says otherwise. Python is planned, but nothing of it is built.
+Translates TypeScript and JavaScript projects to readable [Blood](https://github.com/anomalyco/blood) code and builds programs from it.
+They give the same output as Node, except where [Limits](#limits) says otherwise. Python is planned, but nothing of it is built.
+
+## Install
+
+Blood only runs in Linux. In Windows the command uses WSL with Ubuntu by itself. Node 18 or newer is needed on both sides.
+
+From this folder:
+
+```powershell
+npm install -g .
+```
+
+```powershell
+blood-translator setup
+```
+
+`setup` downloads Blood, Clang and the JavaScript engine, about 1.3 GB on disk. `blood-translator doctor` shows whether something is missing.
 
 ## Use it
 
-In PowerShell, from this folder:
+In the folder of a project:
 
-```powershell
-wsl -d Ubuntu --cd "$PWD" -- bash scripts/ts2blood.sh app.ts -o app --release
-```
+| Command | What it does |
+|---|---|
+| `blood-translator check` | Says whether the project can be translated, and lists everything that is missing. Changes nothing. Takes seconds, or under a minute with hundreds of files in a Windows folder |
+| `blood-translator run` | Builds the project and runs it |
+| `blood-translator build` | Builds a Linux program next to the project. `--release` makes a faster one, `-o NAME` names it |
 
-- It takes `.ts`, `.tsx`, `.js`, `.mjs` and `.cjs` files, and they may import each other.
-- `app` is a Linux program. Run it in WSL: `./app`.
-- The Blood code is in `~/ts2blood-work/build/app/app`. `--out-dir FOLDER` puts it somewhere else.
-- Without `--release` the build is quicker and the program slower.
-- The first build takes 1 to 4 minutes, because it compiles the JavaScript engine too. Later ones take about 10 to 30 seconds without `--release`.
-- Something that can't be translated yet stops with its file, line and column. Nothing is guessed.
+The starting file is looked for in `package.json` (the `start` and `dev` scripts, `bin`, `main`), then under usual names such as
+`src/index.ts` and `main.ts`. When `package.json` names a compiled file such as `dist/main.js`, its source is used. If several
+files could be meant, nothing is guessed: name the file or the project's folder, as in `blood-translator build src/server.ts`.
 
-On a new computer, run `scripts/setup.sh` once. It downloads Blood, Clang, blood-js and Test262 into `~/ts2blood-work`.
+- It follows the imports from there, also into npm packages, and leaves out everything else in the repository.
+- It takes `.ts`, `.tsx`, `.js`, `.mjs` and `.cjs` files.
+- The first build of a project takes 1 to 4 minutes, because it compiles the JavaScript engine too. Later ones take about 10 to 60 seconds without `--release`.
+- The Blood code is in `~/ts2blood-work/build`; `build` prints the exact folder. `--out-dir FOLDER` puts it somewhere else.
+- Something that can't be translated yet stops with its file, line and column.
+- With several WSL distributions, `BLOOD_TRANSLATOR_WSL` names the one to use.
 
 ## Limits
 
-- Node's own modules (`fs`, `http`, …), `process` and `Buffer` are not there yet. `console` and timers are.
+- Node's own modules (`fs`, `http`, …), `process`, `Buffer` and `fetch` are not there yet, so most servers and tools can't run. `console` and timers are there.
 - npm packages work when they are plain JavaScript and use nothing of Node. Packages with C or C++ parts never will.
 - `import()` and `require()` need a fixed name.
 - Code in `eval(...)` runs in the engine's interpreter. It can use the variables around it, but not private names (`#x`) or `super()`.
@@ -31,10 +51,13 @@ On a new computer, run `scripts/setup.sh` once. It downloads Blood, Clang, blood
 
 ## Work on it
 
+`scripts/setup.sh` downloads everything, including the official tests. The project was called ts2blood before, and some folders still are.
+
 | Command (in WSL) | What it does |
 |---|---|
 | `scripts/check.sh` | Checks the translated test programs without building them |
 | `scripts/test.sh [NAME…]` | Builds all test programs and compares them with Node, line by line |
+| `scripts/test-cli.sh [--quick]` | Tests the `blood-translator` command; `--quick` leaves out the builds |
 | `scripts/bench.sh` | Times everyday jobs in Node and Blood |
 | `scripts/profile.sh PROGRAM` | Shows where a program spends its time |
 | `scripts/test262.sh --every 60` | Runs every 60th strict-mode language test of Test262 through the translator |

@@ -5,7 +5,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import ts from "typescript";
-import { writeWorkspace, translateModule, library } from "../dist/cli.js";
+import { writeWorkspace, translateModule, library } from "../dist/translate.js";
 import { Refused } from "../dist/load.js";
 import { gather } from "../dist/modules.js";
 import { emitMain } from "../dist/emit.js";

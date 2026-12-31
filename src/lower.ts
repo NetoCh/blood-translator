@@ -79,7 +79,7 @@ class UnitLower {
     this.fns.push(fn);
     return fn;
   }
-  refuse(n: ts.Node, what: string): never { throw new Refused(`${this.where(n)}: ts2blood cannot translate ${what} yet`); }
+  refuse(n: ts.Node, what: string): never { throw new Refused(`${this.where(n)}: blood-translator cannot translate ${what} yet`); }
 }
 
 /** Something on the way out of nested statements that `break`, `continue` or `return` has to pass. */

@@ -6,7 +6,7 @@
 #   ~/ts2blood-work/clang    the bin folder to put on PATH
 #   ~/ts2blood-work/blood-js the JavaScript engine this project builds on, at a pinned commit
 #   ~/ts2blood-work/test262  the JavaScript conformance tests, at the commit blood-js uses
-# Usage: setup.sh [blood|clang|sources]...   (no argument: all three, in parallel)
+# Usage: setup.sh [blood|clang|engine|test262]...   (no argument: all of them, in parallel)
 set -euo pipefail
 
 BLOOD_VERSION=0.0.26
@@ -80,15 +80,10 @@ fetch_at() { # url rev dir
   echo "$3 at $(git -C "$3" rev-parse HEAD)"
 }
 
-setup_sources() {
-  fetch_at https://github.com/adonm/blood-js.git "$BLOODJS_REV" "$WORK/blood-js" &
-  local a=$!
-  fetch_at https://github.com/tc39/test262.git "$TEST262_REV" "$WORK/test262" &
-  local b=$!
-  wait $a; wait $b
-}
+setup_engine() { fetch_at https://github.com/adonm/blood-js.git "$BLOODJS_REV" "$WORK/blood-js"; }
+setup_test262() { fetch_at https://github.com/tc39/test262.git "$TEST262_REV" "$WORK/test262"; }
 
-parts=("$@"); [ ${#parts[@]} -gt 0 ] || parts=(blood clang sources)
+parts=("$@"); [ ${#parts[@]} -gt 0 ] || parts=(blood clang engine test262)
 declare -A pid
 for p in "${parts[@]}"; do ( set -euo pipefail; "setup_$p" ) > "$WORK/logs/setup-$p.log" 2>&1 & pid[$p]=$!; done
 rc=0

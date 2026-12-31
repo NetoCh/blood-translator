@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import ts from "typescript";
 import { readFileSync } from "node:fs";
-import { translate, writeWorkspace } from "../dist/cli.js";
+import { translate, writeWorkspace } from "../dist/translate.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const work = process.env.TS2BLOOD_WORK ?? join(process.env.HOME, "ts2blood-work");

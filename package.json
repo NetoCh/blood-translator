@@ -1,10 +1,12 @@
 {
-  "name": "ts2blood",
+  "name": "blood-translator",
   "version": "0.1.0",
   "private": true,
-  "description": "Translates TypeScript to Blood",
+  "description": "Translates TypeScript and JavaScript projects to Blood programs",
   "type": "module",
-  "bin": { "ts2blood": "dist/cli.js" },
+  "bin": { "blood-translator": "bin/blood-translator.mjs" },
+  "files": ["bin", "src", "runtime", "scripts", "tsconfig.json"],
+  "engines": { "node": ">=18" },
   "scripts": { "build": "tsc -p ." },
   "dependencies": { "typescript": "6.0.3" }
 }
