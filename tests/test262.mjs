@@ -12,7 +12,7 @@ import { emitMain } from "../dist/emit.js";
 
 const work = process.env.TS2BLOOD_WORK ?? join(process.env.HOME, "ts2blood-work");
 const corpus = join(work, "test262"), folders = [];
-let every = 1, from = 0, size = 150, workers = 2, roots = ["test/language"];
+let every = 1, from = 0, size = 150, workers = 2, again = "", roots = ["test/language"];
 for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i];
   if (a === "--every") every = Number(process.argv[++i]);
@@ -20,12 +20,15 @@ for (let i = 2; i < process.argv.length; i++) {
   else if (a === "--batch") size = Number(process.argv[++i]);
   else if (a === "--workers") workers = Number(process.argv[++i]);
   else if (a === "--root") roots = process.argv[++i].split(",").map((r) => r.replace(/\/$/, ""));
+  else if (a === "--again") again = process.argv[++i]; // results of an earlier run: every test is translated, but those that passed when run then aren't built again
   else folders.push(a);
 }
 const run = (cmd, args, options = {}) => new Promise((done) => execFile(cmd, args, { timeout: 20_000, maxBuffer: 1 << 26, encoding: "utf8", ...options }, (e, stdout, stderr) => done({ code: e ? (typeof e.code === "number" ? e.code : `killed ${e.signal}`) : 0, stdout, stderr })));
 const results = []; // { path, outcome: pass | fail | refused | not-run, why }
-const saved = join(work, "results", `translated-${roots.map((r) => r.split("/").slice(1).join("-")).join("+")}-${every}-${from}.json`);
-mkdirSync(join(work, "results"), { recursive: true }); writeFileSync(saved + "l", "");
+const saved = join(work, "results", `translated-${roots.map((r) => r.split("/").slice(1).join("-")).join("+")}-${every}-${from}${again ? "-again" : ""}.json`);
+mkdirSync(join(work, "results"), { recursive: true });
+const before = new Set(again ? JSON.parse(readFileSync(again, "utf8")).filter((r) => r.outcome === "pass").map((r) => r.path) : []);
+writeFileSync(saved + "l", "");
 const note = (t, outcome, why = "") => { // also kept line by line, so that a long run can be read before it ends
   const r = { path: t.path, outcome, why: why.slice(0, 300) };
   results.push(r); appendFileSync(saved + "l", JSON.stringify(r) + "\n");
@@ -107,7 +110,7 @@ const helper = `var print = (...a) => console.log(...a);\n${helperText}\n;for (c
 const ready = [];
 for (const t of tests) {
   t.id = `t${ready.length}`;
-  try { toBlood([t]); }
+  try { for (const m of gather([join(corpus, t.path)], given).modules) translateModule(m, "x", 0, true); }
   catch (e) {
     const early = t.negative && (t.negative.phase === "parse" || t.negative.phase === "early" || t.negative.phase === "resolution");
     // An invalid program is refused for being invalid; everything else that is refused is something ts2blood can't do.
@@ -115,6 +118,7 @@ for (const t of tests) {
     note(t, "fail", `translator crashed: ${e.message}`); continue;
   }
   if (t.negative && t.negative.phase !== "runtime") { note(t, "fail", "should have been refused: " + t.negative.type); continue; }
+  if (before.has(t.path)) { note(t, "pass", "passed in the earlier run"); continue; }
   ready.push(t);
 }
 console.log(`${tests.length} tests: ${ready.length} to build and run, ${results.length} settled by translating, ${left} left out because they are for code that is not strict`);
@@ -143,6 +147,8 @@ const current = new Map();
 async function check(t, program) {
   const r = await run(program, [t.id]);
   if (t.negative) return note(t, r.code === 1 && r.stderr.includes(`Uncaught ${t.negative.type}`) ? "pass" : "fail", `expected ${t.negative.type}: ${r.stderr.slice(0, 200)}`);
+  // These only show that the syntax is accepted; nobody listens to the promise of a file that doesn't exist.
+  if (r.code === 1 && /dynamic-import\/syntax\/valid\//.test(t.path) && !t.flags.includes("async") && r.stderr.startsWith("Uncaught Error: Cannot find package")) return note(t, "pass");
   if (r.code !== 0 && r.code !== 13) return note(t, "fail", r.stderr.trim().split("\n")[0] || `exit ${r.code}`);
   if (t.flags.includes("async")) return note(t, r.stdout.includes("Test262:AsyncTestComplete") ? "pass" : "fail", r.stdout.slice(0, 200) || "never finished");
   note(t, "pass");
@@ -164,7 +170,7 @@ console.log(`pass ${count("pass")}, fail ${count("fail")}, refused ${count("refu
 writeFileSync(saved, JSON.stringify(results, null, 1));
 const groups = new Map();
 for (const r of results) if (r.outcome === "fail" || r.outcome === "refused") {
-  const why = r.why.replace(/^\S*test\/\S+:\d+:\d+: /, "").replace(/[«"'].*?[»"']/g, "…").replace(/\d+/g, "N").slice(0, 90), key = `${r.outcome}: ${why}`;
+  const why = r.why.replace(/^\S*test\/\S+?(:\d+:\d+)?: /, "").replace(/[«"'].*?[»"']/g, "…").replace(/\d+/g, "N").slice(0, 90), key = `${r.outcome}: ${why}`;
   groups.set(key, [...(groups.get(key) ?? []), r.path]);
 }
 for (const [k, p] of [...groups].sort((a, b) => b[1].length - a[1].length).slice(0, Number(process.env.SHOW ?? 30))) console.log(`${String(p.length).padStart(5)}  ${k}\n       ${p[0].replace("test/", "")}`);

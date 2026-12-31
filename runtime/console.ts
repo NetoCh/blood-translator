@@ -418,7 +418,10 @@ host.importer(async (id, name, options) => {
       if (!isObject(attributes)) throw new TypeError("The 'with' option must be an object");
       const all = Object.entries(attributes);
       for (const [key, v] of all) if (typeof v !== "string") throw new TypeError(`Import attribute value for "${key}" must be a string`);
-      for (const [key] of all) if (key !== "type") throw new TypeError(`Import attribute "${key}" is not supported`);
+      for (const [key, v] of all) {
+        if (key !== "type" || v !== "json") throw new TypeError(`Import attribute "${key}" with value "${v}" is not supported`);
+        if (!name.endsWith(".json")) throw new TypeError(`Module "${name}" is not of type "json"`);
+      }
     }
   }
   await null;

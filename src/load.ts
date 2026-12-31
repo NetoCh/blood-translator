@@ -64,7 +64,7 @@ export function open(files: string[]): Opened {
     },
     load(file) {
       const source = program.getSourceFile(file);
-      if (!source || source.isDeclarationFile) return parsed(file, readFileSync(file, "utf8"));
+      if (!source || source.isDeclarationFile || (/\.[cm]?js$/.test(file) && !newer(source))) return parsed(file, readFileSync(file, "utf8"));
       const syntax = program.getSyntacticDiagnostics(source);
       if (syntax.length) throw new Refused(syntax.map(show).join("\n"));
       const problems = program.getSemanticDiagnostics(source).map(show);
@@ -86,9 +86,24 @@ export function open(files: string[]): Opened {
   };
 }
 
+/** True for JavaScript with decorators, `accessor` or `using`, which TypeScript lowers. */
+function newer(n: ts.Node): boolean {
+  if (ts.isDecorator(n) || n.kind === ts.SyntaxKind.AccessorKeyword) return true;
+  if (ts.isVariableDeclarationList(n) && (n.flags & ts.NodeFlags.Using) === ts.NodeFlags.Using) return true; // also `await using`
+  let found = false;
+  const look = (c: ts.Node): void => { found ||= newer(c); };
+  if (ts.canHaveModifiers(n)) n.modifiers?.forEach(look);
+  ts.forEachChild(n, look);
+  return found;
+}
+
+/** TypeScript doesn't allow `a?.#b`, but JavaScript does. */
+const isWrong = (d: ts.Diagnostic): boolean => d.code !== 18030;
+
 /** A file that is JavaScript already. */
 export function parsed(file: string, text: string): Loaded {
-  const js = toTree(file, text);
+  const js = toTree(file, text), wrong = (js as unknown as { parseDiagnostics: ts.Diagnostic[] }).parseDiagnostics.find(isWrong);
+  if (wrong) throw new Refused(`${file}: ${ts.flattenDiagnosticMessageText(wrong.messageText, " ")}`);
   return { js, problems: [], where(node) { const at = js.getLineAndCharacterOfPosition(node.getStart(js)); return `${file}:${at.line + 1}:${at.character + 1}`; } };
 }
 
@@ -115,7 +130,9 @@ export function syntaxProblem(js: ts.SourceFile): string | null {
     else if (ts.isExportAssignment(s)) { put(start, s.expression.getStart(js), "void ("); put(s.expression.end, s.expression.end, ")"); }
     else if (ts.canHaveModifiers(s) && s.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
       const last = s.modifiers.filter((m) => m.kind === ts.SyntaxKind.ExportKeyword || m.kind === ts.SyntaxKind.DefaultKeyword).at(-1)!;
-      put(start, last.end, ts.isVariableStatement(s) || (s as ts.FunctionDeclaration).name ? "" : "void ");
+      const named = ts.isVariableStatement(s) || (s as ts.FunctionDeclaration).name;
+      put(start, last.end, named ? "" : "void ");
+      if (!named) put(s.end, s.end, ";");
     }
   }
   text += js.text.slice(at);
@@ -124,12 +141,38 @@ export function syntaxProblem(js: ts.SourceFile): string | null {
   let metas = false;
   if (js.text.includes("import")) meta(js);
   if (metas) text = text.replace(/\bimport\s*\.\s*meta\b/g, "({}).meta");
-  try { new Script(`(async function () { "use strict"; {}\n${text}\n})`); return null; }
+  const stray = outside(js);
+  if (stray) return stray;
+  // In a block, as in a module, two functions can't share a name.
+  try { new Script(`(async function () { "use strict"; {\n${text}\n} })`); return null; }
   catch (e) {
     const message = (e as Error).message;
     if (!(e instanceof SyntaxError)) return null;
     return message.startsWith("Invalid regular expression") ? wrongPattern(js) : message;
   }
+}
+
+/** What is only allowed inside a function, which the check's own function would hide. */
+function outside(js: ts.SourceFile): string | null {
+  let wrong: string | null = null;
+  const look = (n: ts.Node): void => {
+    if (wrong) return;
+    if (ts.isReturnStatement(n)) { wrong = "Illegal return statement"; return; }
+    if (ts.isMetaProperty(n) && n.keywordToken === ts.SyntaxKind.NewKeyword) { wrong = "new.target expression is not allowed here"; return; }
+    if (ts.isFunctionLike(n) && !ts.isArrowFunction(n)) { if (n.name && ts.isComputedPropertyName(n.name)) look(n.name); return; }
+    if (ts.isArrowFunction(n)) { n.parameters.forEach(target); target(n.body); return; }
+    if (ts.isPropertyDeclaration(n)) { if (ts.isComputedPropertyName(n.name)) look(n.name); return; } // its value may use new.target
+    if (ts.isClassStaticBlockDeclaration(n)) return;
+    ts.forEachChild(n, look);
+  };
+  /** Inside an arrow function `return` is fine, but `new.target` still belongs to a function around it. */
+  const target = (n: ts.Node): void => {
+    if (ts.isReturnStatement(n)) { if (n.expression) target(n.expression); return; }
+    if (ts.isArrowFunction(n) || !(ts.isFunctionLike(n) || ts.isPropertyDeclaration(n) || ts.isClassStaticBlockDeclaration(n) || ts.isMetaProperty(n))) ts.forEachChild(n, target);
+    else look(n);
+  };
+  if (/\breturn\b|\bnew\s*\.\s*target\b/.test(js.text)) look(js);
+  return wrong;
 }
 
 /** The first regular expression that is wrong. One that may only be newer than this Node is left to the engine. */
@@ -139,6 +182,10 @@ function wrongPattern(js: ts.SourceFile): string | null {
     if (wrong) return;
     if (!ts.isRegularExpressionLiteral(n)) return ts.forEachChild(n, look);
     const end = n.text.lastIndexOf("/"), pattern = n.text.slice(1, end), flags = n.text.slice(end + 1);
+    const groups = pattern.replace(/\\./g, "").replace(/\[[^\]]*\]/g, ""); // in `[...]` these characters mean themselves
+    for (const [, on, off] of groups.matchAll(/\(\?([a-z]*)-?([a-z]*):/g))
+      if (new Set(on + off).size < (on + off).length) { wrong = `Invalid regular expression: /${pattern}/: Repeated flag in modifiers`; return; }
+    if (groups.includes("(?-:")) { wrong = `Invalid regular expression: /${pattern}/: Invalid group`; return; }
     try { new RegExp(pattern, flags); }
     catch (e) {
       const message = (e as Error).message;

@@ -50,6 +50,8 @@ if (good.length) {
     // Node 18 has no JSON imports, so there a JSON file becomes a module.
     if (f.endsWith(".json")) writeFileSync(join(js, f + ".js"), `export default ${text};`);
     if (f.endsWith(".ts")) writeFileSync(join(js, f.slice(0, -3) + ".js"), ts.transpileModule(text.replace(/\.json" with \{[^}]*\}/g, '.json.js"'), { compilerOptions: { target: ts.ScriptTarget.ES2024, module: ts.ModuleKind.ESNext } }).outputText);
+    // Node 18 has no decorators either.
+    else if (/\.js$/.test(f) && /^export class \w+ \{ accessor/m.test(text)) writeFileSync(join(js, f), ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText);
     else writeFileSync(join(js, f), text);
   }
   // Local time is tried in zones with and without summer time, with half hours, and on both sides of the date line.

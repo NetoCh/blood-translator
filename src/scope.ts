@@ -1,6 +1,7 @@
 // Works out which variable every name means, and which variables outlive or leave their function.
 import ts from "typescript";
 import type { Flavor } from "./ir.js";
+import { Refused } from "./load.js";
 import { DEFAULT, type Links, type Target } from "./modules.js";
 
 export type BindingKind = "var" | "param" | "function" | "let" | "const" | "class" | "catch" | "self" | "hidden" | "private" | "import";
@@ -93,6 +94,8 @@ export function analyse(file: ts.SourceFile, links: Links | null = null): Analys
   if (links) for (const [name, target] of links.imports) module.declare(name, "import").target = target;
   hoist(file.statements, module, module);
   file.statements.forEach((s) => visit(s, module));
+  for (const [name, t] of links?.exports ?? [])
+    if (t.module === links!.index && t.name !== null && !/^[*%]/.test(t.name) && !module.bindings.has(t.name)) throw new Refused(`${links!.file}: "${name}" is exported, but ${t.name} is not declared`);
   if (links?.commonJs) module.bindings.get("module")!.captured = true;
   // Other files reach exported variables, and call functions before this file has run.
   if (links) for (const b of module.bindings.values())

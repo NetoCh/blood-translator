@@ -42,7 +42,7 @@ export function gather(entries: string[], given: (file: string) => string | null
     const at = raws.length;
     index.set(file, at);
     const ready = given(file), commonJs = ready === null && isCommonJs(file);
-    const loaded = ready !== null ? parsed(file, ready) : file.endsWith(".json") ? parsed(file, `export default JSON.parse(${JSON.stringify(readFileSync(file, "utf8")).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")});`)
+    const loaded = ready !== null ? parsed(file, ready) : file.endsWith(".json") ? parsed(file, `export default JSON.parse(${JSON.stringify(json(file)).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")});`)
       : commonJs ? parsed(file, wrap(file)) : program().load(file);
     const raw: Raw = { file, loaded, needs: [], asked: new Map(), commonJs: commonJs ? offered(loaded.js) : null, imports: new Map(), own: new Map(), passed: new Map(), all: [], linked: false };
     raws.push(raw);
@@ -64,8 +64,16 @@ export function gather(entries: string[], given: (file: string) => string | null
   }
 
   function read(raw: Raw): void {
-    const js = raw.loaded.js;
+    const js = raw.loaded.js, given = new Set<string>();
+    let twice: string | null = null;
+    const gives = (name: string): string => { if (given.has(name)) twice ??= name; given.add(name); return name; };
     for (const s of js.statements) {
+      // Other kinds of imports would silently behave like ordinary ones.
+      if (ts.isImportDeclaration(s) && s.importClause?.phaseModifier === ts.SyntaxKind.DeferKeyword) throw new Refused(`${raw.loaded.where(s)}: ts2blood cannot translate \`import defer\` yet`);
+      if (ts.isImportDeclaration(s) || ts.isExportDeclaration(s)) for (const a of s.attributes?.elements ?? []) {
+        const type = ts.isStringLiteralLike(a.value) ? a.value.text : "", spec = s.moduleSpecifier && ts.isStringLiteralLike(s.moduleSpecifier) ? s.moduleSpecifier.text : "";
+        if (a.name.text !== "type" || type !== "json" || !spec.endsWith(".json")) throw new Refused(`${raw.loaded.where(s)}: ts2blood cannot translate ${a.getText(js)} for ${JSON.stringify(spec)} yet`);
+      }
       if (ts.isImportDeclaration(s)) {
         raw.linked = true;
         const from = must(raw, s.moduleSpecifier), c = s.importClause;
@@ -76,17 +84,17 @@ export function gather(entries: string[], given: (file: string) => string | null
         const names = s.exportClause && ts.isNamedExports(s.exportClause) ? s.exportClause.elements : [];
         if (!s.moduleSpecifier && !names.length) continue; // `export {}` only marks a file as a module
         raw.linked = true;
-        if (!s.moduleSpecifier) { for (const e of names) raw.own.set(e.name.text, (e.propertyName ?? e.name).text); continue; }
+        if (!s.moduleSpecifier) { for (const e of names) raw.own.set(gives(e.name.text), (e.propertyName ?? e.name).text); continue; }
         const from = must(raw, s.moduleSpecifier);
         if (!s.exportClause) raw.all.push(from);
-        else if (ts.isNamespaceExport(s.exportClause)) raw.passed.set(s.exportClause.name.text, { from, name: null });
-        else for (const e of names) raw.passed.set(e.name.text, { from, name: (e.propertyName ?? e.name).text });
-      } else if (ts.isExportAssignment(s)) { raw.linked = true; raw.own.set("default", DEFAULT); }
+        else if (ts.isNamespaceExport(s.exportClause)) raw.passed.set(gives(s.exportClause.name.text), { from, name: null });
+        else for (const e of names) raw.passed.set(gives(e.name.text), { from, name: (e.propertyName ?? e.name).text });
+      } else if (ts.isExportAssignment(s)) { raw.linked = true; raw.own.set(gives("default"), DEFAULT); }
       else if (ts.canHaveModifiers(s) && s.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
         raw.linked = true;
         const isDefault = s.modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
         const names = ts.isVariableStatement(s) ? s.declarationList.declarations.flatMap((d) => bound(d.name)) : [(s as ts.FunctionDeclaration).name?.text ?? DEFAULT];
-        for (const n of names) raw.own.set(isDefault ? "default" : n, n);
+        for (const n of names) raw.own.set(gives(isDefault ? "default" : n), n);
       }
     }
     const visit = (n: ts.Node): void => {
@@ -99,6 +107,7 @@ export function gather(entries: string[], given: (file: string) => string | null
     };
     visit(js);
     if (raw.asked.size || raw.commonJs) raw.linked = true;
+    if (twice !== null) throw new Refused(`${raw.file}: duplicate export of "${twice}"`);
   }
 
   for (const e of entries) add(e);
@@ -147,12 +156,21 @@ export function gather(entries: string[], given: (file: string) => string | null
     }
     const exports: [string, Target][] = [];
     // The order JavaScript lists a module's names in: by UTF-16 code units.
-    for (const n of [...names(i)].sort((a, b) => a < b ? -1 : a > b ? 1 : 0)) { const t = lookup(i, n); if (t) exports.push([n, t]); }
+    for (const n of [...names(i)].sort((a, b) => a < b ? -1 : a > b ? 1 : 0)) {
+      const t = lookup(i, n), from = r.passed.get(n);
+      if (t) exports.push([n, t]);
+      else if (from || r.own.has(n)) throw new Refused(`${r.file}: ${from ? raws[from.from].file : r.file} has no export named "${from?.name ?? n}"`);
+    }
     return { file: r.file, loaded: r.loaded, links: { index: i, file: r.file, imports, exports, asked: r.asked, commonJs: r.commonJs }, order: order(i, new Set()) };
   });
   return { modules };
 }
 
+function json(file: string): string {
+  const text = readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+  try { JSON.parse(text); } catch (e) { throw new Refused(`${file}: ${(e as Error).message}`); }
+  return text;
+}
 function bound(n: ts.BindingName): string[] { return ts.isIdentifier(n) ? [n.text] : n.elements.flatMap((e) => ts.isBindingElement(e) ? bound(e.name) : []); }
 
 /** A CommonJS file runs inside a function that gets `exports`, `module` and the file's name. */

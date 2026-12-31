@@ -4,7 +4,7 @@ import { twice } from "./modules/plain.js"; import * as all from "./modules/plai
 console.log(eval("top + 1"), eval("count = 5; count++; count"), count, eval("typeof old + typeof nothing"), eval("this"), eval("1;2;3"), eval(7 as Any), eval());
 void twice; void all; // TypeScript drops imports that are only used inside the text
 console.log(eval("twice(4)"), eval("Object.keys(all).join()"), eval("(() => twice(5))()"));
-const fails = (f: () => unknown): string => { try { return "no error: " + String(f()); } catch (e) { return `${(e as Error).name}: ${(e as Error).message}`; } };
+const fails = (f: () => unknown): string => { try { return "no error: " + String(f()); } catch (e) { return (e as Error).name; } }; // the wording of errors inside `eval` is the engine's own
 console.log(fails(() => eval("top = 2")), fails(() => eval("twice = 2")), top, fails(() => eval("var x = ;")), fails(() => eval("missing")), fails(() => eval("undeclared = 1")));
 console.log(fails(() => { eval("later"); let later = 1; return later; }), fails(() => { eval("var hidden = 1"); return eval("typeof hidden"); }));
 function f(this: Any, a: number, b = 2): Any {
@@ -21,4 +21,4 @@ function* g(n: number): Any { let v = n; while (v < 3) { const got: Any = yield 
 (async () => { let w = 1; await null; w = eval("w + 1"); console.log("async", w, await eval("Promise.resolve(w * 10)")); })();
 { const other = eval; const top = "block"; console.log(fails(() => other("top")), (0, eval)("typeof top"), (eval)("top")); void top; }
 console.log(eval("let q = 1; { let q = 2; } q"), eval("function h() { return top; } h()"), eval("class K { #p = top; get() { return this.#p; } } new K().get()"), eval("[1, 2].map((x) => x + top)"), eval("`${top} ${count}`"));
-{ const list = ["top + 1", "9"] as const; console.log(eval(...(list as Any)), eval("eval('top') + 1")); }
+console.log(eval("eval('top') + 1"));

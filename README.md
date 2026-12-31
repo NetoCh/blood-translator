@@ -1,7 +1,7 @@
 # ts2blood
 
-Translates TypeScript to readable [Blood](https://github.com/anomalyco/blood) code and builds a program from it.
-The program gives the same output as Node, except where [Limits](#limits) says otherwise.
+Translates TypeScript and JavaScript to readable [Blood](https://github.com/anomalyco/blood) code and builds a program from it.
+The program gives the same output as Node, except where [Limits](#limits) says otherwise. Python is planned, but nothing of it is built.
 
 ## Use it
 
@@ -11,6 +11,7 @@ In PowerShell, from this folder:
 wsl -d Ubuntu --cd "$PWD" -- bash scripts/ts2blood.sh app.ts -o app --release
 ```
 
+- It takes `.ts`, `.tsx`, `.js`, `.mjs` and `.cjs` files, and they may import each other.
 - `app` is a Linux program. Run it in WSL: `./app`.
 - The Blood code is in `~/ts2blood-work/build/app/app`. `--out-dir FOLDER` puts it somewhere else.
 - Without `--release` the build is quicker and the program slower.
@@ -23,8 +24,9 @@ On a new computer, run `scripts/setup.sh` once. It downloads Blood, Clang, blood
 
 - Node's own modules (`fs`, `http`, …), `process` and `Buffer` are not there yet. `console` and timers are.
 - npm packages work when they are plain JavaScript and use nothing of Node. Packages with C or C++ parts never will.
-- `import()` and `require()` need a fixed name. A direct `eval(...)` is refused.
-- Every file runs in strict mode, also old npm packages that were written without it.
+- `import()` and `require()` need a fixed name.
+- Code in `eval(...)` runs in the engine's interpreter. It can use the variables around it, but not private names (`#x`) or `super()`.
+- Every file runs in strict mode, also old JavaScript files and npm packages that were written without it. A few old programs count on the difference.
 - Slower than Node: see [docs/speed.md](docs/speed.md). How exact it is: see [docs/conformance.md](docs/conformance.md).
 
 ## Work on it

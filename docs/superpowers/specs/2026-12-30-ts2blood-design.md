@@ -5,6 +5,8 @@ Approved in conversation on 2026-12-30 ("Run with it"). Lines marked **My call**
 ## Intent
 
 Translate any TypeScript program to [Blood](https://github.com/anomalyco/blood) completely and correctly.
+JavaScript is part of that, and so is Python, as first asked and repeated on 2026-12-31. Python needs a translator
+and built-ins of its own (step 6); this design doesn't cover it yet.
 Speed comes second. An earlier idea, refusing code that can't be proven safe, was rejected.
 
 Still open, asked but not answered: which TypeScript program goes through it first, and what having it in
@@ -59,7 +61,7 @@ Blood is for. The answer decides which Node features come first (step 4 below).
 | Captured variables | cells on the engine's heap |
 | `throw`, `try` | `fail` and `try`/`catch`, one error type |
 | Generators, `async` | state machines with frames on the heap |
-| `eval`, `new Function` | the engine's interpreter; a direct `eval(...)` is refused, `globalThis.eval` works |
+| `eval`, `new Function` | the engine's interpreter; a direct `eval(...)` runs in the scope around it, so a function with one keeps all its variables on the heap |
 | `import`, `export` | variables of the other file's scope, read where they live |
 | npm packages in JavaScript | translated too; `require("x")` with a fixed name works, and files run in strict mode |
 
@@ -70,6 +72,7 @@ Blood is for. The answer decides which Node features come first (step 4 below).
 3. Several files, and npm packages in plain JavaScript.
 4. The Node features the first real program needs.
 5. Fast versions of typed functions, each with a check in front. Keep one only if results still match Node.
+6. Python: its own design first. Its numbers, classes, errors and standard library differ from JavaScript's.
 
 ## Constraints
 
