@@ -3,7 +3,7 @@
 set -euo pipefail
 source "$(dirname "$0")/env.sh"; T="$WORK/translator"; prepare "$T" src runtime tests
 cd "$T"
-if [ "${1:-}" != "--no-build" ]; then time node dist/cli.js tests/bench/bench.ts --release --out-dir "$WORK/build/bench" -o "$WORK/out/bench"; fi
+if [ "${1:-}" != "--no-build" ]; then time node dist/cli.js build tests/bench/bench.ts --release --out-dir "$WORK/build/bench" -o "$WORK/out/bench"; fi
 node node_modules/typescript/bin/tsc --ignoreConfig --target es2024 --module esnext --skipLibCheck --outDir "$WORK/build/bench-js" tests/bench/bench.ts || true
 cp "$WORK/build/bench-js/bench.js" "$WORK/build/bench-js/bench.mjs"
 python3 -I - "$WORK" <<'PY'

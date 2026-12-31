@@ -35,6 +35,8 @@ export function gather(entries: string[], given: (file: string) => string | null
   let opened: Opened | null = null; // reading and checking types takes a while, and text that was given doesn't need it
   const program = (): Opened => opened ??= open(entries.filter((e) => given(e) === null));
   const raws: Raw[] = [], index = new Map<string, number>();
+  const wrong: string[] = []; // everything that stops the translation, so that it can be reported at once
+  const NOWHERE = -2;
 
   function add(file: string): number {
     const known = index.get(file);
@@ -42,23 +44,31 @@ export function gather(entries: string[], given: (file: string) => string | null
     const at = raws.length;
     index.set(file, at);
     const ready = given(file), commonJs = ready === null && isCommonJs(file);
-    const loaded = ready !== null ? parsed(file, ready) : file.endsWith(".json") ? parsed(file, `export default JSON.parse(${JSON.stringify(json(file)).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")});`)
+    const load = (): Loaded => ready !== null ? parsed(file, ready) : file.endsWith(".json") ? parsed(file, `export default JSON.parse(${JSON.stringify(json(file)).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")});`)
       : commonJs ? parsed(file, wrap(file)) : program().load(file);
+    let loaded: Loaded;
+    try { loaded = load(); }
+    catch (e) {
+      if (!(e instanceof Refused)) throw e;
+      wrong.push(e.message);
+      loaded = parsed(file, "");
+    }
     const raw: Raw = { file, loaded, needs: [], asked: new Map(), commonJs: commonJs ? offered(loaded.js) : null, imports: new Map(), own: new Map(), passed: new Map(), all: [], linked: false };
     raws.push(raw);
     read(raw);
     return at;
   }
 
+  function later(message: string): number { wrong.push(message); return NOWHERE; }
   function find(raw: Raw, spec: ts.Expression, require: boolean): number {
-    if (!ts.isStringLiteralLike(spec)) throw new Refused(`${raw.loaded.where(spec)}: ts2blood cannot translate ${require ? "require" : "import"} of a name that is only known when the program runs yet`);
+    if (!ts.isStringLiteralLike(spec)) return later(`${raw.loaded.where(spec)}: blood-translator cannot translate ${require ? "require" : "import"} of a name that is only known when the program runs yet`);
     const got = resolve(spec.text, raw.file, require, given(raw.file) === null ? program().alias(raw.file) : () => null);
-    if (got && "builtin" in got) throw new Refused(`${raw.loaded.where(spec)}: ts2blood cannot translate Node's "${got.builtin}" module yet`);
+    if (got && "builtin" in got) return later(`${raw.loaded.where(spec)}: blood-translator cannot translate Node's "${got.builtin}" module yet`);
     return got ? add(got.file) : -1;
   }
   function must(raw: Raw, spec: ts.Expression): number {
     const at = find(raw, spec, false);
-    if (at < 0) throw new Refused(`${raw.loaded.where(spec)}: cannot find ${spec.getText(raw.loaded.js)}`);
+    if (at < 0) return at === NOWHERE ? at : later(`${raw.loaded.where(spec)}: cannot find ${spec.getText(raw.loaded.js)}`);
     if (!raw.needs.includes(at)) raw.needs.push(at);
     return at;
   }
@@ -69,10 +79,10 @@ export function gather(entries: string[], given: (file: string) => string | null
     const gives = (name: string): string => { if (given.has(name)) twice ??= name; given.add(name); return name; };
     for (const s of js.statements) {
       // Other kinds of imports would silently behave like ordinary ones.
-      if (ts.isImportDeclaration(s) && s.importClause?.phaseModifier === ts.SyntaxKind.DeferKeyword) throw new Refused(`${raw.loaded.where(s)}: ts2blood cannot translate \`import defer\` yet`);
+      if (ts.isImportDeclaration(s) && s.importClause?.phaseModifier === ts.SyntaxKind.DeferKeyword) throw new Refused(`${raw.loaded.where(s)}: blood-translator cannot translate \`import defer\` yet`);
       if (ts.isImportDeclaration(s) || ts.isExportDeclaration(s)) for (const a of s.attributes?.elements ?? []) {
         const type = ts.isStringLiteralLike(a.value) ? a.value.text : "", spec = s.moduleSpecifier && ts.isStringLiteralLike(s.moduleSpecifier) ? s.moduleSpecifier.text : "";
-        if (a.name.text !== "type" || type !== "json" || !spec.endsWith(".json")) throw new Refused(`${raw.loaded.where(s)}: ts2blood cannot translate ${a.getText(js)} for ${JSON.stringify(spec)} yet`);
+        if (a.name.text !== "type" || type !== "json" || !spec.endsWith(".json")) throw new Refused(`${raw.loaded.where(s)}: blood-translator cannot translate ${a.getText(js)} for ${JSON.stringify(spec)} yet`);
       }
       if (ts.isImportDeclaration(s)) {
         raw.linked = true;
@@ -102,7 +112,7 @@ export function gather(entries: string[], given: (file: string) => string | null
     const visit = (n: ts.Node): void => {
       if (ts.isCallExpression(n)) {
         const dynamic = n.expression.kind === ts.SyntaxKind.ImportKeyword, required = !!raw.commonJs && ts.isIdentifier(n.expression) && n.expression.text === "require";
-        if ((dynamic || required) && n.arguments.length) { const at = find(raw, n.arguments[0], required); raw.asked.set((n.arguments[0] as ts.StringLiteral).text, at); }
+        if ((dynamic || required) && n.arguments.length) { const at = find(raw, n.arguments[0], required); if (at !== NOWHERE) raw.asked.set((n.arguments[0] as ts.StringLiteral).text, at); }
       }
       if (ts.isMetaProperty(n) && n.keywordToken === ts.SyntaxKind.ImportKeyword) raw.linked = true;
       ts.forEachChild(n, visit);
@@ -113,6 +123,7 @@ export function gather(entries: string[], given: (file: string) => string | null
   }
 
   for (const e of entries) add(e);
+  if (wrong.length) throw new Refused(wrong.join("\n"));
   // A file that others import needs its variables where they can reach them.
   for (const r of raws) for (const n of [...r.needs, ...[...r.asked.values()].filter((x) => x >= 0)]) raws[n].linked = true;
 
