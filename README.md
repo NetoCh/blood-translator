@@ -1,4 +1,4 @@
-# ts2blood
+# blood-translator
 
 Translates TypeScript and JavaScript to readable [Blood](https://github.com/anomalyco/blood) code and builds a program from it.
 The program gives the same output as Node, except where [Limits](#limits) says otherwise. Python is planned, but nothing of it is built.
