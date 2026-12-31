@@ -164,12 +164,16 @@ pub fn next_key(mut vm: web_js.Vm, keys: web_js.Value, obj: web_js.Value) -> boo
 }
 
 /// The strings object of a tagged template: one per place in the source, frozen.
-pub fn template_object(mut vm: web_js.Vm, id: u64, cooked: Vec<str>, raws: Vec<str>) -> web_js.Value needs { web_js.HostBridge } {
+pub fn template_object(mut vm: web_js.Vm, id: u64, cooked: Vec<str>, raws: Vec<str>, wrong: str) -> web_js.Value needs { web_js.HostBridge } {
     let slot = "\0template:$id"
     if vm.heap.get_own_prop(vm.global_obj, slot) is .Some(v) { return v }
     let a: Vec<web_js.Value> = []
     let b: Vec<web_js.Value> = []
-    for s in cooked { a.push(.Str(vm.heap.alloc_str(s))) }
+    let at: u64 = 0
+    for s in cooked {
+        a.push(if wrong[at..at + 1] == "1" { .Undefined } else { .Str(vm.heap.alloc_str(s)) })
+        at += 1
+    }
     for s in raws { b.push(.Str(vm.heap.alloc_str(s))) }
     let strings = array(mut vm, a)
     let raw = array(mut vm, b)

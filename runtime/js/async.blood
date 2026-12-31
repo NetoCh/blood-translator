@@ -40,10 +40,6 @@ pub fn begin(mut vm: web_js.Vm, env: web_js.EnvId, call: Call, flavor: Flavor) -
     vm.heap.generators[i].is_async = flavor != .Generator
     let promise: web_js.Value = if flavor == .Async { .Promise(vm.heap.alloc_promise()) } else { .Undefined }
     vm.heap.generators[i].stack = [call.callee, promise]
-    if flavor != .Async && call.callee is .Function(fid) {
-        let props = vm.heap.ensure_fn_props(fid)
-        if vm.heap.get_own_prop(props, "prototype") is .Some(.Object(p)) { vm.heap.generators[i].proto_override = .Some(p) }
-    }
     g
 }
 /// What the first call of the function gives: its promise, or the generator.
@@ -70,6 +66,11 @@ pub fn stop(mut vm: web_js.Vm, g: web_js.GeneratorId, next: u64, env: web_js.Env
     vm.heap.generators[i].cur_env = env
     vm.heap.generators[i].await_mode = if how == .Await { web_js.STOPPED_AWAIT } else { web_js.STOPPED_YIELD }
     vm.heap.generators[i].stack.truncate(2)
+    // Only now: a default value of a parameter may have changed the function's prototype.
+    if how == .Start && vm.heap.generators[i].stack[0] is .Function(fid) {
+        let props = vm.heap.ensure_fn_props(fid)
+        if vm.heap.get_own_prop(props, "prototype") is .Some(.Object(p)) { vm.heap.generators[i].proto_override = .Some(p) }
+    }
     for v in kept { vm.heap.generators[i].stack.push(v) }
 }
 pub fn slot(vm: web_js.Vm, g: web_js.GeneratorId, n: u64) -> web_js.Value { vm.heap.generators[g.raw.to_u64()].stack[n + 2] }
@@ -178,7 +179,11 @@ pub fn delegate(mut vm: web_js.Vm, it: web_js.Value, how: u32, sent: web_js.Valu
     }
     let method = get(mut vm, iter, if how == 1 { "throw" } else { "return" })?
     if is_nullish(method) {
-        if how == 2 { return web_js.open_iter_result(mut vm, sent, true) }
+        if how == 2 {
+            // The caller waits for the value itself, not for a result around it.
+            set_field(mut vm, it, "\0gone", .Bool(true))
+            return sent
+        }
         web_js.open_iter_close(mut vm, it, false)?
         fail type_error(mut vm, "The iterator does not provide a 'throw' method")
     }
@@ -186,6 +191,10 @@ pub fn delegate(mut vm: web_js.Vm, it: web_js.Value, how: u32, sent: web_js.Valu
     if waits { when_settled(mut vm, r)? } else { r }
 }
 pub fn delegate_done(mut vm: web_js.Vm, it: web_js.Value, r: web_js.Value) -> bool needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if field(vm, it, "\0gone") is .Bool(true) {
+        set_field(mut vm, it, "\0value", r)
+        return true
+    }
     if !web_js.is_js_object_like(r) { fail type_error(mut vm, "Iterator result ${vm.display(r)} is not an object") }
     let done = truthy(vm, get(mut vm, r, "done")?)
     let v = get(mut vm, r, "value")?

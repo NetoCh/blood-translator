@@ -27,13 +27,14 @@ const logical = new Set<ts.SyntaxKind>([K.AmpersandAmpersandEqualsToken, K.BarBa
 
 const reserved = new Set(("as break catch const continue defer else enum errdefer extern fail fails false fn for from if impl in is let linear loop "
   + "match move mut namespace needs priv provide pub requires ensures return self Self service layer bundle struct test trait true try type use view where while with "
-  + "js web_js std app vm env call args jump ret g mode sent state outcome base failure first result assert dbg unsafe region recur spawn yield await async and or not null str bool buf").split(" "));
+  + "js web_js std app vm id env call args jump ret g mode sent state outcome base failure first result assert dbg unsafe region recur spawn yield await async and or not null str bool buf").split(" "));
 
 export function bloodName(name: string): string {
   let out = name.replace(/[^A-Za-z0-9_]/g, "_").replace(/^_+/, "");
   if (!out || /^[0-9]/.test(out)) out = "v" + out;
   out = out[0].toLowerCase() + out.slice(1);
-  return (reserved.has(out) ? out + "_" : out).slice(0, 80);
+  out = out.slice(0, 80);
+  return reserved.has(out) || out.endsWith("_go") ? out + "_" : out; // `f_go` is the second half of a generator `f`
 }
 
 export class Names {
@@ -798,10 +799,11 @@ class FnLower {
   }
 
   private assignment(target: ts.Expression, source: ts.Expression): Atom {
+    const plain = ts.isIdentifier(target); // `(f) = () => {}` gives no name
     while (ts.isParenthesizedExpression(target)) target = target.expression;
     if (ts.isArrayLiteralExpression(target) || ts.isObjectLiteralExpression(target)) { const v = this.expr(source); this.assignTo(target, v); return v; }
     const place = this.place(target, [source]);
-    const v = ts.isIdentifier(target) ? this.named(source, target.text) : this.expr(source);
+    const v = plain && ts.isIdentifier(target) ? this.named(source, target.text) : this.expr(source);
     place.write(v);
     return v;
   }
@@ -855,13 +857,18 @@ class FnLower {
   // ---- property access and calls, with `?.` ----
 
   private chain(e: ts.Expression): Atom {
-    if (!(e.flags & ts.NodeFlags.OptionalChain)) return this.link(e, null).v;
-    const slot = this.slot();
+    return e.flags & ts.NodeFlags.OptionalChain ? this.whole(e).v : this.link(e, null).v;
+  }
+  /** A complete chain. In `(a?.b)()` its object is still what `b` is called on. */
+  private whole(e: ts.Expression): { v: Atom; self: Atom } {
+    const slot = this.slot(), owner = ts.isParenthesizedExpression(e.parent) ? this.slot() : null;
     this.once([], false, () => {
       const stop = (v: Atom): void => this.when(this.flag("is_nullish", [v]), () => this.emit({ s: "break" }));
-      this.set(slot, this.link(e, stop).v);
+      const got = this.link(e, stop);
+      if (owner) this.set(owner, got.self);
+      this.set(slot, got.v);
     });
-    return local(slot);
+    return { v: local(slot), self: owner ? local(owner) : undef };
   }
 
   /** One step of `a.b(c)?.d`. `self` is the object a method was read from. */
@@ -870,7 +877,7 @@ class FnLower {
     const sub = (x: ts.Expression): { v: Atom; self: Atom } =>
       (ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x) || ts.isCallExpression(x)) && (inChain || !(x.flags & ts.NodeFlags.OptionalChain))
         ? this.link(x, stop)
-        : ts.isParenthesizedExpression(x) && !hasChain(x) ? sub(x.expression)
+        : ts.isParenthesizedExpression(x) ? hasChain(x) ? this.whole(bare(x)) : sub(x.expression)
         : { v: this.expr(x), self: undef };
     const guard = (v: Atom, dot: ts.QuestionDotToken | undefined): void => { if (dot) stop!(v); };
     const sup = this.unit.info.supers.get(e);
@@ -955,8 +962,10 @@ class FnLower {
     const f = ts.isPropertyAccessExpression(e.tag) || ts.isElementAccessExpression(e.tag) ? this.link(e.tag, null) : { v: this.expr(e.tag), self: undef };
     const spans = ts.isTemplateExpression(e.template) ? [...e.template.templateSpans] : [];
     const literals: ts.TemplateLiteralLikeNode[] = ts.isTemplateExpression(e.template) ? [e.template.head, ...spans.map((s) => s.literal)] : [e.template];
+    // A wrong escape like `\\u` is allowed here; the text is then undefined.
+    const wrong = literals.map((l) => (l as unknown as { templateFlags?: number }).templateFlags ? "1" : "0").join("");
     const cooked = literals.map((l) => l.text), raws = literals.map((l) => rawText(l, this.unit.file));
-    const strings = this.value("template_object", [{ a: "int", v: e.pos + this.unit.firstId * 1_000_000 }, { a: "texts", items: cooked }, { a: "texts", items: raws }]);
+    const strings = this.value("template_object", [{ a: "int", v: e.template.pos + this.unit.firstId * 1_000_000 }, { a: "texts", items: cooked }, { a: "texts", items: raws }, text(wrong)]);
     return this.value("call", [f.v, f.self, { a: "list", items: [strings, ...this.operands(spans.map((s) => s.expression))] }, text(e.tag.getText(this.unit.file))]);
   }
 
@@ -1252,7 +1261,8 @@ const isAnonymous = (e: ts.Expression): boolean => {
   while (ts.isParenthesizedExpression(e)) e = e.expression;
   return ts.isArrowFunction(e) || (ts.isFunctionExpression(e) || ts.isClassExpression(e)) && !e.name;
 };
-function hasChain(e: ts.Expression): boolean { while (ts.isParenthesizedExpression(e)) e = e.expression; return !!(e.flags & ts.NodeFlags.OptionalChain); }
+function bare(e: ts.Expression): ts.Expression { while (ts.isParenthesizedExpression(e)) e = e.expression; return e; }
+const hasChain = (e: ts.Expression): boolean => !!(bare(e).flags & ts.NodeFlags.OptionalChain);
 function isTarget(n: ts.Node): boolean {
   let p = n.parent, c = n;
   while (ts.isParenthesizedExpression(p) || ts.isArrayLiteralExpression(p) || ts.isObjectLiteralExpression(p) || ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p)) { c = p; p = p.parent; }

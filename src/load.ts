@@ -114,7 +114,24 @@ function toTree(file: string, text: string): ts.SourceFile {
   const js = ts.createSourceFile(file.replace(/\.[cm]?[jt]sx?$/, "") + ".js", text, asModule, true, ts.ScriptKind.JS);
   const wrong = syntaxProblem(js);
   if (wrong) throw new Refused(`${file}: ${wrong}`);
-  return js;
+  const names = staticConstructors(js);
+  if (!names.length) return js;
+  for (const at of names.reverse()) text = `${text.slice(0, at)}["constructor"]${text.slice(at + "constructor".length)}`;
+  return toTree(file, text);
+}
+
+/** TypeScript takes a static method called `constructor` for the real one. */
+function staticConstructors(js: ts.SourceFile): number[] {
+  const found: number[] = [];
+  const look = (n: ts.Node): void => {
+    if (ts.isConstructorDeclaration(n) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword)) {
+      const at = n.modifiers.end + js.text.slice(n.modifiers.end).search(/constructor/);
+      if (js.text.slice(n.modifiers.end, at).trim() === "") found.push(at);
+    }
+    ts.forEachChild(n, look);
+  };
+  if (/\bconstructor\b/.test(js.text)) look(js);
+  return found;
 }
 
 /** TypeScript accepts some programs that aren't valid JavaScript, so Node's own parser has a look too. */

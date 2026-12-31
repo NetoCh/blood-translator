@@ -38,6 +38,12 @@ priv fn name_function(mut vm: web_js.Vm, f: web_js.Value, key: web_js.Value, pre
         _ => vm.display(key)
     }
     vm.heap.functions[fid.raw.to_u64()].name = "$prefix$name"
+    // Classes and generators have their properties already. A static member called `name` wins.
+    let .Some(props) = vm.heap.functions[fid.raw.to_u64()].props else { return }
+    if vm.heap.get_own_prop(props, "name") is .Some(.Str(old)) && vm.display(.Str(old)) == "" {
+        let shown = text(mut vm, "$prefix$name")
+        vm.heap.set_prop(props, "name", shown)
+    }
 }
 pub fn define_member(mut vm: web_js.Vm, home: web_js.Value, key: str, f: web_js.Value, kind: Kind, enumerable: bool) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
     let k = text(mut vm, key)
