@@ -90,6 +90,8 @@ pub fn load_from(mut vm: web_js.Vm, id: u32, name: str, shown: str) -> web_js.Va
     if v is .Uninitialized { fail reference_error(mut vm, "Cannot access '$shown' before initialization") }
     v
 }
+/// The same for code in an `eval`, which finds out itself when there is no value yet.
+pub fn peek_from(vm: web_js.Vm, id: u32, name: str) -> web_js.Value { vm.heap.env_get(web_js.open_env_of(vm, id), name) ?? .Uninitialized }
 pub fn names_of(mut vm: web_js.Vm, id: u32) -> web_js.Value { web_js.open_namespace(mut vm, id) }
 
 pub fn require(mut vm: web_js.Vm, id: i32, name: str) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
@@ -107,10 +109,10 @@ priv fn not_found(mut vm: web_js.Vm, name: str, code: str) -> web_js.ExecError n
     web_js.ExecError.JsThrow(e)
 }
 /// `import(...)`. The part that waits is in console.ts.
-pub fn import_module(mut vm: web_js.Vm, id: i32, name: str) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+pub fn import_module(mut vm: web_js.Vm, id: i32, name: str, options: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
     let importer = vm.heap.get_own_prop(vm.global_obj, "\0import") ?? .Undefined
     let shown = text(mut vm, name)
-    call(mut vm, importer, .Undefined, [.Number(id.to_f64()), shown], "import")?
+    call(mut vm, importer, .Undefined, [.Number(id.to_f64()), shown, options], "import")?
 }
 pub fn import_meta(mut vm: web_js.Vm, id: u32, file: str, dir: str) -> web_js.Value {
     if web_js.open_meta(vm, id) is .Some(o) { return .Object(o) }

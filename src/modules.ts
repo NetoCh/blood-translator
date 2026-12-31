@@ -2,7 +2,7 @@
 import ts from "typescript";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { Refused, open, parsed, type Loaded } from "./load.js";
+import { Refused, open, parsed, type Loaded, type Opened } from "./load.js";
 import { isCommonJs, resolve } from "./resolve.js";
 
 /** A variable of a module, or a module's namespace object (`name` is null). */
@@ -30,17 +30,20 @@ interface Raw {
 
 export const DEFAULT = "*default*", EXPORTS = "%exports";
 
-export function gather(entries: string[]): { modules: Module[] } {
-  const program = open(entries), raws: Raw[] = [], index = new Map<string, number>();
+/** `given` may supply the JavaScript text of a file, which is then translated as it stands. */
+export function gather(entries: string[], given: (file: string) => string | null = () => null): { modules: Module[] } {
+  let opened: Opened | null = null; // reading and checking types takes a while, and text that was given doesn't need it
+  const program = (): Opened => opened ??= open(entries.filter((e) => given(e) === null));
+  const raws: Raw[] = [], index = new Map<string, number>();
 
   function add(file: string): number {
     const known = index.get(file);
     if (known !== undefined) return known;
     const at = raws.length;
     index.set(file, at);
-    const commonJs = isCommonJs(file);
-    const loaded = file.endsWith(".json") ? parsed(file, `export default JSON.parse(${JSON.stringify(readFileSync(file, "utf8")).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")});`)
-      : commonJs ? parsed(file, wrap(file)) : program.load(file);
+    const ready = given(file), commonJs = ready === null && isCommonJs(file);
+    const loaded = ready !== null ? parsed(file, ready) : file.endsWith(".json") ? parsed(file, `export default JSON.parse(${JSON.stringify(readFileSync(file, "utf8")).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")});`)
+      : commonJs ? parsed(file, wrap(file)) : program().load(file);
     const raw: Raw = { file, loaded, needs: [], asked: new Map(), commonJs: commonJs ? offered(loaded.js) : null, imports: new Map(), own: new Map(), passed: new Map(), all: [], linked: false };
     raws.push(raw);
     read(raw);
@@ -49,7 +52,7 @@ export function gather(entries: string[]): { modules: Module[] } {
 
   function find(raw: Raw, spec: ts.Expression, require: boolean): number {
     if (!ts.isStringLiteralLike(spec)) throw new Refused(`${raw.loaded.where(spec)}: ts2blood cannot translate ${require ? "require" : "import"} of a name that is only known when the program runs yet`);
-    const got = resolve(spec.text, raw.file, require, program.alias(raw.file));
+    const got = resolve(spec.text, raw.file, require, given(raw.file) === null ? program().alias(raw.file) : () => null);
     if (got && "builtin" in got) throw new Refused(`${raw.loaded.where(spec)}: ts2blood cannot translate Node's "${got.builtin}" module yet`);
     return got ? add(got.file) : -1;
   }

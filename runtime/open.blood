@@ -30,6 +30,21 @@ pub fn open_strict_callee(mut vm: Vm, o: ObjId) {
     vm.heap.set_prop_meta(o, "callee", PropMeta { getter: .Some(f), setter: .Some(f), writable: false, enumerable: false, configurable: false, is_accessor: true })
 }
 
+pub fn open_is_eval(vm: Vm, f: Value) -> bool { if f is .Function(fid) { vm.heap.functions[fid.raw.to_u64()].legacy_native_id() == NAT_EVAL } else { false } }
+/// Runs `code` inside the scope of a translated function. The engine looks up `this`, `arguments` and variables by the names they have there.
+pub fn open_direct_eval(mut vm: Vm, env: EnvId, code: Value, in_function: bool, in_field: bool) -> Value needs { HostBridge } fails { ExecError } {
+    let around = vm.heap.alloc_env(.Some(env))
+    if in_function {
+        let target = vm.heap.env_get(env, "new.target") ?? .Undefined
+        vm.heap.env_define(around, "\0new_target", target)
+        if vm.heap.env_get(env, "%callee") is .Some(.Function(f)) && vm.heap.functions[f.raw.to_u64()].home_obj is .Some(home) {
+            vm.heap.env_define(around, "\0home_obj", .Object(home))
+        }
+    }
+    vm.heap.env_define(around, "\0in_field_init", .Bool(in_field))
+    js_eval_in_env(mut vm, code, around, around, true, [])?
+}
+
 pub fn open_new_function(mut vm: Vm, id: u32, name: str, arity: u32, env: EnvId, is_constructor: bool) -> FnId {
     let fid = vm.heap.alloc_native_fn_meta_typed(.Host(id), name, arity, is_constructor)
     vm.heap.functions[fid.raw.to_u64()].env = .Some(env)

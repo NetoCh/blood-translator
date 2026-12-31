@@ -7,7 +7,7 @@ interface Host {
   /** Sets the function that runs the next timer. It returns false when none is left. */
   loop(tick: () => boolean): void;
   /** Sets the function that carries out `import(...)`. */
-  importer(run: (id: number, name: string) => Promise<unknown>): void;
+  importer(run: (id: number, name: string, options: any) => Promise<unknown>): void;
   /** The files to run for a file, in order; running one of them; and its namespace object. */
   order(id: number): number[];
   evaluate(id: number): unknown;
@@ -409,7 +409,18 @@ Object.assign(console, {
 
 host.uncaught((e) => { host.write(2, `Uncaught ${host.kind(e) === "Error" ? String(e) + "\n" : ""}${inspect(e)}\n`); });
 
-host.importer(async (id, name) => {
+host.importer(async (id, name, options) => {
+  const isObject = (v: unknown): boolean => typeof v === "function" || (typeof v === "object" && v !== null);
+  if (options !== undefined) {
+    if (!isObject(options)) throw new TypeError("The second argument of import() must be an object");
+    const attributes = options.with;
+    if (attributes !== undefined) {
+      if (!isObject(attributes)) throw new TypeError("The 'with' option must be an object");
+      const all = Object.entries(attributes);
+      for (const [key, v] of all) if (typeof v !== "string") throw new TypeError(`Import attribute value for "${key}" must be a string`);
+      for (const [key] of all) if (key !== "type") throw new TypeError(`Import attribute "${key}" is not supported`);
+    }
+  }
   await null;
   if (id < 0) throw Object.assign(new Error(`Cannot find package '${name}'`), { code: "ERR_MODULE_NOT_FOUND" });
   for (const n of host.order(id)) await host.evaluate(n);

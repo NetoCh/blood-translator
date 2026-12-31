@@ -17,10 +17,10 @@ describe("mut", true, "less at_most greater at_least loosely_equal has instance_
   + "iterate step close_iterator take take_rest skip keys_of next_key spread_args spread_object object_rest require_object define define_at "
   + "define_member define_member_at regexp join derived_result "
   + "class class_statics super_constructor super_construct check_first_super init_fields private_add "
-  + "iterate_async async_next async_step async_close check_closed delegate delegate_done load_from require import_module");
-describe("mut", false, "text bigint increment decrement type_of type_of_global object array function scope declare store next_turn set_literal_proto "
+  + "iterate_async async_next async_step async_close check_closed delegate delegate_done load_from require import_module direct_eval");
+describe("mut", false, "text bigint increment decrement type_of type_of_global object array function scope declare declare_const store next_turn set_literal_proto "
   + "template_object rest_args arguments class_prototype class_fields private_name private_member resumable module_scope module_exports names_of import_meta");
-describe("read", false, "truthy equal load current module_env");
+describe("read", false, "truthy equal load current module_env peek_from");
 describe("none", false, "is_undefined is_nullish is_present arg push_arg");
 
 export function signature(name: string): ["mut" | "read" | "none", boolean] {

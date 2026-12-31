@@ -10,7 +10,9 @@ import { translate, writeWorkspace } from "../dist/cli.js";
 const here = dirname(fileURLToPath(import.meta.url));
 const work = process.env.TS2BLOOD_WORK ?? join(process.env.HOME, "ts2blood-work");
 const wanted = process.argv.slice(2);
-const cases = readdirSync(join(here, "cases")).filter((f) => f.endsWith(".ts")).map((f) => f.slice(0, -3)).filter((n) => !wanted.length || wanted.includes(n));
+const ending = /\.(ts|js|cjs)$/;
+const cases = readdirSync(join(here, "cases")).filter((f) => ending.test(f)).map((f) => f.replace(ending, "")).filter((n) => !wanted.length || wanted.includes(n));
+const source = (name) => join(here, "cases", readdirSync(join(here, "cases")).find((f) => ending.test(f) && f.replace(ending, "") === name));
 const slow = new Set(["memory", "deep"]); // too many objects to free memory after every few
 const heavy = new Set(["builtins", "exact"]); // for these after every few thousand
 const run = (cmd, args, options = {}) => new Promise((done) => execFile(cmd, args, { timeout: 60_000, maxBuffer: 1 << 26, encoding: "utf8", ...options }, (e, stdout, stderr) => done({ code: e ? (typeof e.code === "number" ? e.code : `killed ${e.signal}`) : 0, stdout, stderr })));
@@ -19,13 +21,13 @@ const run = (cmd, args, options = {}) => new Promise((done) => execFile(cmd, arg
 const good = [];
 let bad = 0;
 for (const name of cases) {
-  try { translate([join(here, "cases", name + ".ts")]); good.push(name); }
+  try { translate([source(name)]); good.push(name); }
   catch (e) { bad++; console.log(`${name}: not translated\n  ${e.message.split("\n").slice(0, 3).join("\n  ")}`); }
 }
 if (good.length) {
   const dir = join(work, "build", "tests"), js = join(work, "build", "tests-js"), program = join(work, "out", "tests");
   mkdirSync(js, { recursive: true });
-  const { blood } = translate(good.map((n) => join(here, "cases", n + ".ts")));
+  const { blood } = translate(good.map(source));
   writeWorkspace(dir, blood);
   const t = Date.now();
   if (process.env.CHECK_ONLY) {
@@ -56,7 +58,7 @@ if (good.length) {
   // Four cases at a time, so that the programs don't fill the memory together.
   await Promise.all([1, 2, 3, 4].map(async () => { while (jobs.length) await compare(...jobs.shift()); }));
   async function compare(test, name, env) {
-    const file = join(js, test + ".js");
+    const file = join(js, test + (source(test).endsWith(".cjs") ? ".cjs" : ".js"));
     // With "stress" the program frees memory all the time, which shows anything it frees too early.
     const [a, b, c] = await Promise.all([run(node, [file], { env }), run(program, [test], { env }), slow.has(test) ? null : run(program, [test, heavy.has(test) ? "sparse" : "stress"], { env })]);
     if (c && (c.stdout !== a.stdout || c.code !== a.code)) {

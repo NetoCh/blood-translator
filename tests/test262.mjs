@@ -6,10 +6,9 @@ import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import ts from "typescript";
 import { writeWorkspace, translateModule, library } from "../dist/cli.js";
-import { lower } from "../dist/lower.js";
-import { Refused, syntaxProblem } from "../dist/load.js";
+import { Refused } from "../dist/load.js";
 import { gather } from "../dist/modules.js";
-import { emitMain, emitUnit } from "../dist/emit.js";
+import { emitMain } from "../dist/emit.js";
 
 const work = process.env.TS2BLOOD_WORK ?? join(process.env.HOME, "ts2blood-work");
 const corpus = join(work, "test262"), folders = [];
@@ -47,27 +46,53 @@ function read(path) {
   const negative = /^negative:/m.test(meta) ? { phase: /phase: *(\w+)/.exec(meta)?.[1], type: /type: *(\w+)/.exec(meta)?.[1] } : null;
   return { path, source, flags: list(meta, "flags"), includes: list(meta, "includes"), features: list(meta, "features"), negative };
 }
-function toBlood(name, source, first, file) {
-  // Only `using` and decorators need TypeScript's lowering; everything else is translated as written.
-  if (/\busing\b|(^|\s)@\w/m.test(source.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "")))
-    source = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2024, module: ts.ModuleKind.ESNext }, fileName: "test.ts" }).outputText;
-  const js = ts.createSourceFile(file, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS);
-  if (js.parseDiagnostics.length) throw new SyntaxError(ts.flattenDiagnosticMessageText(js.parseDiagnostics[0].messageText, " "));
-  const wrong = syntaxProblem(js);
-  if (wrong) throw new SyntaxError(wrong);
-  const { fns } = lower(js, (n) => { const p = js.getLineAndCharacterOfPosition(n.getStart(js)); return `${file}:${p.line + 1}:${p.character + 1}`; }, first);
-  return { file: name, entry: true, namespace: `app.${name}`, firstId: first, count: fns.length, text: emitUnit(`app.${name}`, file, fns) };
+/** The JavaScript of a test, or of a file it imports. Only decorators, accessors and `using` need TypeScript's lowering; everything else is translated as written. */
+const harness = join(corpus, "ts2blood-harness.js"); // no such file: its text is put together below
+const texts = new Map();
+function given(file) {
+  if (file === harness) return helper;
+  if (!file.startsWith(join(corpus, "test") + "/") || !file.endsWith(".js")) return null;
+  let text = texts.get(file);
+  if (text !== undefined) return text;
+  text = readFileSync(file, "utf8");
+  if (/\busing\b|\baccessor\b|(^|\s)@[\w(]/m.test(text.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "")))
+    text = ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2024, module: ts.ModuleKind.ESNext }, fileName: "test.ts" }).outputText;
+  texts.set(file, text);
+  return text;
 }
+/** Translates tests with the files they import. The library and the helpers come first. */
+function toBlood(tests) {
+  const paths = new Map(tests.map((t) => [join(corpus, t.path), t])), { modules } = gather([library, harness, ...paths.keys()], given);
+  const units = [], blood = new Map(), at = modules.findIndex((m) => m.file === harness);
+  modules.forEach((m, i) => {
+    const t = paths.get(m.file), name = t ? t.id : `part${i}`;
+    const unit = i <= at && kept[i] ? kept[i] : translateModule(m, name, units.reduce((n, u) => n + u.count, 0), !!t);
+    if (i <= at) kept[i] = unit;
+    unit.file = name;
+    units.push(unit);
+    blood.set(`${name}.blood`, unit.text);
+  });
+  // Which tests a file belongs to, in case Blood refuses it.
+  const users = new Map();
+  for (const [file, t] of paths) {
+    const todo = [modules.findIndex((m) => m.file === file)], seen = new Set(todo);
+    for (const i of todo) for (const n of [...modules[i].order, ...(modules[i].links?.asked.values() ?? [])]) if (n >= 0 && !seen.has(n)) { seen.add(n); todo.push(n); }
+    for (const i of seen) users.set(units[i].file, [...(users.get(units[i].file) ?? []), t.id]);
+  }
+  blood.set("main.blood", emitMain(units, true, [0, at]));
+  return { blood, users };
+}
+const kept = []; // the units of the library and the helpers, which are the same every time
 
 // The helpers every test may use, translated once. They become globals.
 const needed = ["assert.js", "sta.js", "doneprintHandle.js"];
 const tests = [];
-let seen = 0;
+let seen = 0, left = 0;
 for (const path of roots.flatMap((r) => [...files(r)])) {
   if (folders.length && !folders.some((f) => path.includes(f))) continue;
   if (seen++ % every !== from) continue;
   const t = read(path);
-  if (t.flags.includes("noStrict") || t.flags.includes("raw")) continue; // TypeScript files are always strict
+  if (t.flags.includes("noStrict") || t.flags.includes("raw")) { left++; continue; } // translated files are always strict
   if (/\$262\b/.test(t.source)) { note(t, "not-run", "needs the test host's own functions ($262)"); continue; }
   tests.push(t);
   for (const i of t.includes) if (!needed.includes(i)) needed.push(i);
@@ -78,25 +103,21 @@ const names = ts.createSourceFile("h.js", helperText, ts.ScriptTarget.ESNext, tr
   ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s) ? [s.name.text] : ts.isVariableStatement(s) ? s.declarationList.declarations.filter((d) => ts.isIdentifier(d.name)).map((d) => d.name.text) : []);
 const helper = `var print = (...a) => console.log(...a);\n${helperText}\n;for (const [k, v] of Object.entries({ print, ${[...new Set(names)].join(", ")} })) Object.defineProperty(globalThis, k, { value: v, writable: true, configurable: true, enumerable: false });`;
 
-const base = [];
-for (const m of gather([library]).modules) base.push(translateModule(m, `ts2b_part${base.length}`, base.reduce((n, u) => n + u.count, 0), false));
-base.push({ ...toBlood("ts2b_harness", helper, base.reduce((n, u) => n + u.count, 0), "harness.js"), entry: false });
-
 // Translate everything first: that is quick, and shows what is refused.
 const ready = [];
 for (const t of tests) {
   t.id = `t${ready.length}`;
-  try { toBlood(t.id, t.source, 0, t.path); }
+  try { toBlood([t]); }
   catch (e) {
     const early = t.negative && (t.negative.phase === "parse" || t.negative.phase === "early" || t.negative.phase === "resolution");
-    if (e instanceof SyntaxError) { note(t, early ? "pass" : "refused", `syntax: ${e.message}`); continue; }
-    if (e instanceof Refused) { note(t, "refused", e.message); continue; } // also when an error was expected: it was not found for that reason
+    // An invalid program is refused for being invalid; everything else that is refused is something ts2blood can't do.
+    if (e instanceof Refused) { note(t, early && !/cannot translate (?!assigning to)/.test(e.message) ? "pass" : "refused", e.message.replaceAll(corpus + "/", "")); continue; }
     note(t, "fail", `translator crashed: ${e.message}`); continue;
   }
   if (t.negative && t.negative.phase !== "runtime") { note(t, "fail", "should have been refused: " + t.negative.type); continue; }
   ready.push(t);
 }
-console.log(`${tests.length} tests: ${ready.length} to build and run, ${results.length} settled by translating`);
+console.log(`${tests.length} tests: ${ready.length} to build and run, ${results.length} settled by translating, ${left} left out because they are for code that is not strict`);
 
 const batches = [];
 for (let i = 0; i < ready.length; i += size) batches.push(ready.slice(i, i + size));
@@ -105,16 +126,12 @@ async function build(batch, w) {
   const dir = join(work, "build", `t262-${w}`), program = join(work, "out", `t262-${w}`);
   for (;;) {
     if (!batch.length) return null;
-    const units = [...base];
-    let next = base.at(-1).firstId + base.at(-1).count;
-    for (const t of batch) { const u = toBlood(t.id, t.source, next, t.path); units.push(u); next += u.count; }
-    const blood = new Map(units.map((u) => [`${u.namespace.slice(4)}.blood`, u.text]));
-    blood.set("main.blood", emitMain(units, true, [0, base.length - 1]));
+    const { blood, users } = toBlood(batch);
     writeWorkspace(dir, blood);
     const built = await run("blood", ["build", "--dev", "--all-errors", "app.main", "-o", program], { cwd: dir, timeout: 600_000 });
     if (built.code === 0) return program;
     // Tests whose Blood code is refused are recorded; the others get another try.
-    const said = built.stdout + built.stderr, wrong = new Set([...said.matchAll(/app\/(t\d+)\.blood/g)].map((m) => m[1]));
+    const said = built.stdout + built.stderr, wrong = new Set([...said.matchAll(/app\/(\w+)\.blood/g)].flatMap((m) => users.get(m[1]) ?? []));
     if (!wrong.size) { for (const t of batch) note(t, "fail", `batch did not build: ${said.slice(0, 200)}`); return null; }
     for (const t of batch) if (wrong.has(t.id)) note(t, "fail", "Blood refused the code: " + (said.split("\n").find((l) => l.includes(`app/${t.id}.blood`)) ?? "").trim());
     batch = batch.filter((t) => !wrong.has(t.id));

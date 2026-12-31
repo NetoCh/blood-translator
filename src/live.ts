@@ -8,7 +8,7 @@ interface Ctx { out: Names; again: Names; fail: Names; blocks: Names[] }
 const none: Names = new Set();
 
 /** Calls that may run translated code which frees memory. Every other operation keeps memory as it is. */
-const calls = new Set(["call", "construct"]);
+const calls = new Set(["call", "construct", "direct_eval"]);
 
 export function markLive(body: Stmt[]): Map<string, Type> {
   const types = new Map<string, Type>();

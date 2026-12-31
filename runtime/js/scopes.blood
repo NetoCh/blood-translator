@@ -7,6 +7,9 @@ pub fn scope(mut vm: web_js.Vm, parent: web_js.EnvId) -> web_js.EnvId { vm.heap.
 /// Creates a variable, or gives it its first value. `.Uninitialized` marks one whose declaration hasn't run.
 pub fn declare(mut vm: web_js.Vm, env: web_js.EnvId, name: str, v: web_js.Value) { vm.heap.env_define(env, name, v) }
 
+/// A variable that code in an `eval` can see, but not change.
+pub fn declare_const(mut vm: web_js.Vm, env: web_js.EnvId, name: str, v: web_js.Value) { vm.heap.env_define_const(env, name, v) }
+
 pub fn load(vm: web_js.Vm, env: web_js.EnvId, name: str) -> web_js.Value { vm.heap.env_get(env, name) ?? .Undefined }
 pub fn load_checked(mut vm: web_js.Vm, env: web_js.EnvId, name: str) -> web_js.Value fails { web_js.ExecError } {
     let v = load(vm, env, name)
@@ -34,7 +37,10 @@ pub fn next_turn(mut vm: web_js.Vm, env: web_js.EnvId) -> web_js.EnvId {
     let i = env.raw.to_u64()
     let copy = vm.heap.alloc_env(vm.heap.env_parent(env))
     let names: Vec<str> = vm.heap.envs[i].bindings.keys_view().to_vec()
-    for name in names { vm.heap.env_define(copy, name, vm.heap.env_get(env, name) ?? .Undefined) }
+    for name in names {
+        let v = vm.heap.env_get(env, name) ?? .Undefined
+        if vm.heap.env_is_const(env, name) { vm.heap.env_define_const(copy, name, v) } else { vm.heap.env_define(copy, name, v) }
+    }
     copy
 }
 

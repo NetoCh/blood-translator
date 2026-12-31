@@ -2,7 +2,7 @@
 import ts from "typescript";
 import { Refused } from "./load.js";
 import { DEFAULT, type Links } from "./modules.js";
-import { analyse, FnScope, hidden, isFunctionNode, type Analysis, type Binding, type FunctionNode, type Scope, fieldKey, isStatic, type Super } from "./scope.js";
+import { analyse, FnScope, hidden, isFunctionNode, type Analysis, type Binding, type FunctionNode, type Scope, fieldKey, isDirectEval, isStatic, type Super } from "./scope.js";
 import { ends, local, num, raw, text, undef, type Arg, type Atom, type Cond, type Fn, type Kind, type Stmt, type Type, type Flavor } from "./ir.js";
 
 const K = ts.SyntaxKind;
@@ -219,7 +219,7 @@ class FnLower {
   }
   /** Runs a declaration: gives the variable its first value. */
   private init(b: Binding, v: Atom): void {
-    if (this.lives(b) === "engine") this.run("declare", [this.scope, text(b.name), v]);
+    if (this.lives(b) === "engine") this.run(b.seen && b.kind === "const" ? "declare_const" : "declare", [this.scope, text(b.name), v]);
     else if ((b.kind === "let" || b.kind === "const" || b.kind === "class") && !b.early) this.emit({ s: "let", name: b.local, type: "value", v });
     else this.set(b.local, v);
   }
@@ -245,7 +245,7 @@ class FnLower {
     const stops = fn.flavor !== "plain";
     const f = this.value("function", [{ a: "int", v: fn.id }, text(jsName), { a: "int", v: fn.arity }, this.scope, raw(stops ? ".Method" : "." + kindName[kind])]);
     if (stops) this.run("resumable", [f, raw("." + flavorName[fn.flavor])]);
-    if (selfBinding?.captured) this.run("declare", [this.scope, text(selfBinding.name), f]);
+    if (selfBinding?.captured) this.run(selfBinding.seen ? "declare_const" : "declare", [this.scope, text(selfBinding.name), f]);
     this.env = saved;
     return f;
   }
@@ -286,6 +286,7 @@ class FnLower {
     if (ts.isExpressionStatement(s)) { this.effect(s.expression); return; }
     if (ts.isVariableStatement(s)) return this.declarations(s.declarationList);
     if (ts.isFunctionDeclaration(s) || ts.isEmptyStatement(s) || ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) return;
+    if (s.kind === K.DebuggerStatement) return;
     if (ts.isExportDeclaration(s) && !s.moduleSpecifier && s.exportClause && ts.isNamedExports(s.exportClause) && !s.exportClause.elements.length) return;
     if (ts.isIfStatement(s)) {
       return this.branch(s.expression, () => this.nested(s.thenStatement), s.elseStatement ? () => this.nested(s.elseStatement!) : undefined);
@@ -742,6 +743,7 @@ class FnLower {
     if (ts.isTypeOfExpression(e)) {
       let x: ts.Expression = e.expression;
       while (ts.isParenthesizedExpression(x)) x = x.expression;
+      if (ts.isIdentifier(x) && x.text === "require" && this.unit.links?.commonJs && this.binding(x) === null) return this.value("text", [text("function")]); // old packages check this
       if (ts.isIdentifier(x) && this.binding(x) === null) return this.value("type_of_global", [text(x.text)]);
       return this.value("type_of", [this.expr(x)]);
     }
@@ -888,8 +890,7 @@ class FnLower {
     }
     if (ts.isCallExpression(e)) {
       if (sup) return { v: this.superCall(e, sup), self: undef };
-      // Code inside `eval(...)` could use this function's variables, which only exist in Blood.
-      if (ts.isIdentifier(e.expression) && e.expression.text === "eval" && !e.questionDotToken && !this.binding(e.expression)) this.unit.refuse(e, "eval that can see local variables (write globalThis.eval to run it without them)");
+      if (isDirectEval(e)) return { v: this.directEval(e), self: undef };
       const links = this.unit.links;
       if (e.expression.kind === K.ImportKeyword) return { v: this.importCall(e), self: undef };
       if (links?.commonJs && ts.isIdentifier(e.expression) && e.expression.text === "require" && !this.binding(e.expression))
@@ -905,7 +906,20 @@ class FnLower {
   private importCall(e: ts.CallExpression): Atom {
     const to = this.unit.links?.asked.get((e.arguments[0] as ts.StringLiteral | undefined)?.text ?? "");
     if (to === undefined) this.unit.refuse(e, "import() here");
-    return this.value("import_module", [{ a: "int", v: to }, text((e.arguments[0] as ts.StringLiteral).text)]);
+    return this.value("import_module", [{ a: "int", v: to }, text((e.arguments[0] as ts.StringLiteral).text), e.arguments[1] ? this.expr(e.arguments[1]) : undef]);
+  }
+
+  private directEval(e: ts.CallExpression): Atom {
+    const f = this.keepIfNeeded(this.expr(e.expression), e.arguments), args = this.args(e.arguments);
+    let where: ts.Node = e;
+    while (!ts.isSourceFile(where) && !ts.isPropertyDeclaration(where) && !ts.isClassStaticBlockDeclaration(where) && !(isFunctionNode(where) && !ts.isArrowFunction(where))) where = where.parent;
+    // Imported variables live in other files, so the code gets their values of this moment.
+    const known = new Set<string>(), imports: Binding[] = [];
+    for (let s: Scope | null = this.unit.info.evals.get(e)!; s; s = s.parent) for (const b of s.bindings.values()) if (!known.has(b.name)) { known.add(b.name); if (b.target) imports.push(b); }
+    let scope = this.scope;
+    if (imports.length) scope = raw(this.op("scope", [scope], "scope"));
+    for (const b of imports) this.run("declare_const", [scope, text(b.name), b.target!.name === null ? this.value("names_of", [{ a: "int", v: b.target!.module }]) : this.value("peek_from", [{ a: "int", v: b.target!.module }, text(b.target!.name)])]);
+    return this.value("direct_eval", [scope, f, args, raw(String(!ts.isSourceFile(where))), raw(String(ts.isPropertyDeclaration(where)))]);
   }
 
   private args(list: readonly ts.Expression[]): Arg {
@@ -1190,10 +1204,10 @@ function defaultConstructor(unit: UnitLower, scope: Scope, kind: Kind): Stmt[] {
   return fl.passToParent();
 }
 
-/** Variables that throw when they are used before they have a value. */
 /** Longer lists are filled one by one, because Blood allows about 500 variables in one function. */
 const MANY = 100;
 
+/** Variables that throw when they are used before they have a value. */
 function isLate(b: Binding): boolean { return b.kind === "let" || b.kind === "const" || b.kind === "class" || (b.kind === "param" && b.early); }
 
 function hiddenValues(unit: UnitLower, scope: FnScope): Map<string, Atom> {

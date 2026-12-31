@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// ts2blood FILE.ts... [-o PROGRAM] [--out-dir DIR] [--release]
+// ts2blood FILE... [-o PROGRAM] [--out-dir DIR] [--release]
 import { join, resolve, dirname, basename } from "node:path";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -42,7 +42,7 @@ export function translate(files: string[]): Translated {
 export function translateModule(m: Module, name: string, firstId: number, entry: boolean): ProgramUnit & { text: string } {
   const { fns } = lower(m.loaded.js, m.loaded.where, firstId, m.links);
   return {
-    file: basename(m.file).replace(/\.[cm]?tsx?$/, ""), namespace: `app.${name}`, firstId, count: fns.length, entry,
+    file: basename(m.file).replace(/\.[cm]?[jt]sx?$/, ""), namespace: `app.${name}`, firstId, count: fns.length, entry,
     linked: !!m.links, order: m.order, commonJs: m.links?.commonJs, text: emitUnit(`app.${name}`, basename(m.file), fns),
   };
 }
@@ -132,10 +132,10 @@ function main(argv: string[]): number {
     else if (argv[i] === "--release") release = true;
     else files.push(resolve(argv[i]));
   }
-  if (!files.length) { console.error("usage: ts2blood FILE.ts... [-o PROGRAM] [--out-dir DIR] [--release]"); return 2; }
+  if (!files.length) { console.error("usage: ts2blood FILE... [-o PROGRAM] [--out-dir DIR] [--release]"); return 2; }
   const missing = files.find((f) => !existsSync(f));
   if (missing) { console.error(`file not found: ${missing}`); return 2; }
-  const name = basename(files[0]).replace(/\.[cm]?tsx?$/, "");
+  const name = basename(files[0]).replace(/\.[cm]?[jt]sx?$/, "");
   dir = resolve(dir || join(work, "build", name));
   try {
     const { blood, problems } = translate(files);

@@ -17,6 +17,7 @@ export interface Binding {
   readyAt: number;
   clause: ts.Node | null; // the `case` a declaration sits in
   local: string; // name of the Blood variable, once chosen
+  seen: boolean; // code in a direct `eval(...)` can use it
   target?: Target; // for an import: the variable it means
 }
 
@@ -27,7 +28,7 @@ export class Scope {
   declare(name: string, kind: BindingKind, readyAt = -1, clause: ts.Node | null = null): Binding {
     const old = this.bindings.get(name);
     if (old) { if (kind === "function") old.kind = old.kind === "param" ? "param" : kind; return old; }
-    const b: Binding = { name, kind, scope: this, captured: false, early: false, readyAt, clause, local: "" };
+    const b: Binding = { name, kind, scope: this, captured: false, early: false, readyAt, clause, local: "", seen: false };
     this.bindings.set(name, b);
     return b;
   }
@@ -47,6 +48,15 @@ export interface Analysis {
   uses: Map<ts.Node, Binding | null>; // null: not declared in the file, so a global
   supers: Map<ts.Node, Super>; // what each `super(...)`, `super.x` and `super[x]` refers to
   parts: Map<ts.Node, ClassParts>;
+  evals: Map<ts.Node, Scope>; // where each direct `eval(...)` stands
+}
+
+/** `eval(...)` by that name: its code uses the variables around it. */
+export function isDirectEval(n: ts.Node): boolean {
+  if (!ts.isCallExpression(n) || n.questionDotToken) return false;
+  let f: ts.Expression = n.expression;
+  while (ts.isParenthesizedExpression(f)) f = f.expression;
+  return ts.isIdentifier(f) && f.text === "eval";
 }
 
 /** The functions a class runs to set up its instances and itself. */
@@ -76,6 +86,7 @@ export function analyse(file: ts.SourceFile, links: Links | null = null): Analys
   const uses = new Map<ts.Node, Binding | null>();
   const supers = new Map<ts.Node, Super>();
   const parts = new Map<ts.Node, ClassParts>();
+  const evals = new Map<ts.Node, Scope>();
   const module = new FnScope(null, file);
   scopes.set(file, module);
   for (const name of Object.values(hidden)) module.declare(name, "hidden");
@@ -87,7 +98,7 @@ export function analyse(file: ts.SourceFile, links: Links | null = null): Analys
   if (links) for (const b of module.bindings.values())
     if (b.kind === "function" || links.exports.some(([, t]) => t.module === links.index && t.name === b.name)) b.captured = true;
   moveCrowds();
-  return { module, scopes, uses, supers, parts };
+  return { module, scopes, uses, supers, parts, evals };
 
   /** Blood allows about 500 variables in one function. A function with more than 200 keeps them in engine scopes. */
   function moveCrowds(): void {
@@ -97,6 +108,16 @@ export function analyse(file: ts.SourceFile, links: Links | null = null): Analys
       crowds.set(s.fn, [...(crowds.get(s.fn) ?? []), b]);
     }
     for (const list of crowds.values()) if (list.length > 200) for (const b of list) b.captured = true;
+  }
+
+  /** Code in a direct `eval` can use every variable around it, so all of them live in engine scopes, where the engine finds them by name. */
+  function showAll(n: ts.Node, from: Scope): void {
+    evals.set(n, from);
+    for (let s: Scope | null = from; s; s = s.parent) for (const b of s.bindings.values()) {
+      if (b.kind === "private" || b.kind === "import") continue;
+      b.captured = b.seen = true;
+      if (b.kind === "let" || b.kind === "const" || b.kind === "class" || (b.kind === "param" && n.getStart(file) < b.readyAt)) b.early = true;
+    }
   }
 
   /** True where a name is declared, not used. */
@@ -239,6 +260,7 @@ export function analyse(file: ts.SourceFile, links: Links | null = null): Analys
       if (ts.isElementAccessExpression(n)) visit(n.argumentExpression, scope);
       return;
     }
+    if (isDirectEval(n)) showAll(n, scope);
     if (ts.isVariableDeclaration(n)) { visitBinding(n.name, scope); if (n.initializer) visit(n.initializer, scope); return; }
     if (ts.isBlock(n)) { const s = open(n, scope); hoist(n.statements, s, scope.fn); n.statements.forEach((c) => visit(c, s)); return; }
     if (ts.isForStatement(n) || ts.isForInStatement(n) || ts.isForOfStatement(n)) {

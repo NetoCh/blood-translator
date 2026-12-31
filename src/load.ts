@@ -28,6 +28,7 @@ const options: ts.CompilerOptions = {
   noEmitOnError: false,
   skipLibCheck: true,
   allowJs: true,
+  outDir: "/ts2blood-writes-nothing-here", // without it TypeScript refuses to emit `.js` files, as they would replace themselves
   resolveJsonModule: true,
   rewriteRelativeImportExtensions: true,
 };
@@ -91,8 +92,11 @@ export function parsed(file: string, text: string): Loaded {
   return { js, problems: [], where(node) { const at = js.getLineAndCharacterOfPosition(node.getStart(js)); return `${file}:${at.line + 1}:${at.character + 1}`; } };
 }
 
+/** `await` outside functions is only read as such in modules, and a file may be one without importing or exporting anything. */
+const asModule = { languageVersion: ts.ScriptTarget.ESNext, setExternalModuleIndicator: (f: ts.SourceFile): void => { (f as unknown as { externalModuleIndicator: boolean }).externalModuleIndicator = true; } };
+
 function toTree(file: string, text: string): ts.SourceFile {
-  const js = ts.createSourceFile(file.replace(/\.[cm]?tsx?$/, "") + ".js", text, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS);
+  const js = ts.createSourceFile(file.replace(/\.[cm]?[jt]sx?$/, "") + ".js", text, asModule, true, ts.ScriptKind.JS);
   const wrong = syntaxProblem(js);
   if (wrong) throw new Refused(`${file}: ${wrong}`);
   return js;

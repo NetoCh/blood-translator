@@ -82,6 +82,14 @@ pub fn call(mut vm: web_js.Vm, f: web_js.Value, receiver: web_js.Value, args: Ve
     vm.kept.direct = vm.kept.allowed && is_translated(vm, f)
     web_js.invoke_value(mut vm, f, receiver, args)?
 }
+/// `eval(...)` by that name: the engine runs the code with the variables around it. Any other function of that name is just called.
+pub fn direct_eval(mut vm: web_js.Vm, env: web_js.EnvId, f: web_js.Value, args: Vec<web_js.Value>, in_function: bool, in_field: bool) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if !web_js.open_is_eval(vm, f) { return call(mut vm, f, .Undefined, args, "eval")? }
+    hold_list(mut vm, args)
+    hold_scope(mut vm, env)
+    vm.kept.direct = false
+    web_js.open_direct_eval(mut vm, env, arg(args, 0), in_function, in_field)?
+}
 pub fn construct(mut vm: web_js.Vm, f: web_js.Value, args: Vec<web_js.Value>, source: str) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
     if !web_js.is_constructor_value(vm, f) { fail type_error(mut vm, "$source is not a constructor") }
     hold(mut vm, f)
