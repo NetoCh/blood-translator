@@ -1,0 +1,25 @@
+// console.log must print like Node.
+console.log(-0, [-0, 1.5], "s", ["s", 'it\'s', "a\"b'c", "new\nline"], null, undefined, [undefined, null], true, 10n, [10n], Symbol("q"), [Symbol("q")]);
+console.log({}, [], { a: 1, "b-c": "x", 3: 3, [Symbol("k")]: 1 }, { a: { b: { c: { d: 1 } } } }, [[[[1]]]], { f() {}, g: () => 1, h: function () {}, C: class A {}, D: class extends Map {} });
+console.log([1, , 3], [, ,], new Array(5), Array.from({ length: 120 }, (_, i) => i));
+console.log(Array.from({ length: 30 }, (_, i) => "item" + i), ["a", "b", "c", "d", "e", "f", "g"]);
+console.log(new Map<any, any>([["a", 1], [{ k: 1 }, [1, 2]]]), new Set([1, "two"]), new Map(), new Set(), new WeakMap());
+console.log({ get a() { return 1; }, set b(v: number) {}, get c() { return 1; }, set c(v) {} }, Object.create(null), Object.assign(Object.create(null), { x: 1 }));
+class P { x = 1; y = "why"; } class Q extends P { z = [1, 2]; } console.log(new P(), new Q(), [new P()], class Z {}, Q);
+const loop: any = { name: "loop" }; loop.self = loop; loop.list = [loop, { loop }]; console.log(loop);
+console.log(new Date(0), [new Date(86400000)], /ab+c/gi, [/x/], new Date(NaN));
+console.log({ long1: "aaaaaaaaaaaaaaaaaaaaaaaaaaaa", long2: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", long3: "cccccccccccccccc" });
+console.log([{ id: 1, name: "first", tags: ["a", "b"] }, { id: 2, name: "second", tags: ["c"] }, { id: 3, name: "third", tags: [] }]);
+console.log(Promise.resolve(5), Promise.resolve({ a: 1 }), new Promise(() => {}));
+console.log("%s is %d years, %i, %f, %j %O %%", "Bob", 42.5, 42.9, "1.5", { a: 1 }, { b: { c: {} } }, "extra", { z: 1 });
+console.log("100%", 5, "%s", "%s"); console.log("%s", { a: 1 }, null, -0); console.log();
+console.log(new Number(3), new String("abc"), new Boolean(false), Object(1n), Object(Symbol("x")));
+console.log(new Uint8Array([1, 2, 3]), new Float64Array(2), new ArrayBuffer(4), [new Uint8Array(0)]);
+console.log([1.5, 22.25, 333], [100, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17], [true, false, true, true, false, true, false]);
+console.group("G"); console.log("in\ntwo", { a: 1 }); console.group(); console.log("deeper"); console.groupEnd(); console.groupEnd(); console.log("out");
+console.count(); console.count("x"); console.count(); console.dir({ a: { b: { c: { d: {} } } } }, { depth: 0 }); console.assert(true, "no");
+console.log(Object.assign(() => {}, { a: 1 }), Object.assign([1, 2], { extra: "x" }), { u: undefined, n: null }, [["a", 1], ["b", 2]], { "": 1, a_b: 2, $c: 3 });
+console.log({ s: "multi\nline text that is long enough to be split over several lines\nof output, as Node does it here" }, ["\x01\x7f", "é😀", "\ud83d"]);
+console.log([1, 2, 3].entries().toString(), Math, JSON, [function named() {}, Math.max], globalThis === globalThis);
+console.log((function () { return arguments; } as any)(1, "b"), { a: [{ b: { c: 1 } }], m: new Map([["k", { deep: { er: 1 } }]]) });
+console.log(Array(101).fill(0), "x".repeat(5), [["x".repeat(80)]], { k: "y".repeat(75) });

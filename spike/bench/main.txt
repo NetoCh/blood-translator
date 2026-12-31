@@ -1,0 +1,125 @@
+namespace app
+
+// Hand-written in the shape the translator will produce, from:
+//   function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) }
+//   let counter = 0
+//   const inc = () => { counter = counter + 1; return counter }
+//   function first(xs) { for (let i = 0; i < 3; i = i + 1) { try { if (i == 1) return xs[i]; if (i == 0) continue } finally { inc() } } }
+//   try { inc(); null.x } catch (e) { log(e.message) }
+//   log([1, 2, 3].map((x) => x * inc()).join("-")); log(first(["a", "b"])); log(counter); log(fib(22))
+
+priv fn num(n: f64) -> web_js.Value { .Number(n) }
+
+priv fn arg(args: Vec<web_js.Value>, i: u64) -> web_js.Value {
+    if i < args.len() { args[i] } else { .Undefined }
+}
+
+priv fn fib(mut vm: web_js.Vm, env: web_js.EnvId, args: Vec<web_js.Value>) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let n = arg(args, 0)
+    let t1 = web_js.open_binary(mut vm, .Lt, n, num(2.0))?
+    if t1.is_truthy(vm.heap) { return n }
+    let t2 = vm.heap.env_get(env, "fib") ?? .Undefined
+    let t3 = web_js.open_binary(mut vm, .Sub, n, num(1.0))?
+    let t4 = web_js.invoke_value(mut vm, t2, .Undefined, [t3])?
+    let t5 = web_js.open_binary(mut vm, .Sub, n, num(2.0))?
+    let t6 = web_js.invoke_value(mut vm, t2, .Undefined, [t5])?
+    web_js.open_binary(mut vm, .Add, t4, t6)?
+}
+
+priv fn inc(mut vm: web_js.Vm, env: web_js.EnvId) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let t1 = vm.heap.env_get(env, "counter") ?? .Undefined
+    let t2 = web_js.open_binary(mut vm, .Add, t1, num(1.0))?
+    let _ = vm.heap.env_set(env, "counter", t2)
+    t2
+}
+
+priv fn times_inc(mut vm: web_js.Vm, env: web_js.EnvId, args: Vec<web_js.Value>) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let t1 = inc(mut vm, env)?
+    web_js.open_binary(mut vm, .Mul, arg(args, 0), t1)?
+}
+
+// How a loop with try/finally, continue and an early return comes out.
+priv enum Exit { Next, Continue, Return(web_js.Value) }
+
+priv fn first(mut vm: web_js.Vm, env: web_js.EnvId, args: Vec<web_js.Value>) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let xs = arg(args, 0)
+    let i = num(0.0)
+    while true {
+        let t1 = web_js.open_binary(mut vm, .Lt, i, num(3.0))?
+        if !t1.is_truthy(vm.heap) { break }
+        let r1: Result<Exit, web_js.ExecError> = try {
+            let t2 = web_js.open_binary(mut vm, .Eq, i, num(1.0))?
+            let t3 = web_js.open_binary(mut vm, .Eq, i, num(0.0))?
+            if t2.is_truthy(vm.heap) {
+                Exit.Return(web_js.open_get_index(mut vm, xs, i)?)
+            } else if t3.is_truthy(vm.heap) {
+                Exit.Continue
+            } else {
+                Exit.Next
+            }
+        }
+        let _ = inc(mut vm, env)?
+        let exit = match move r1 {
+            .Ok(x) => x
+            .Err(e) => fail e
+        }
+        if exit is .Return(v) { return v }
+        i = web_js.open_binary(mut vm, .Add, i, num(1.0))?
+    }
+    .Undefined
+}
+
+priv fn log(mut vm: web_js.Vm, v: web_js.Value) -> () needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(vm.display(v))
+}
+
+priv fn call(mut vm: web_js.Vm, fid: web_js.FnId, id: u32, args: Vec<web_js.Value>) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let env = vm.heap.functions[fid.raw.to_u64()].env ?? vm.global_env
+    match id {
+        0 => fib(mut vm, env, args)?
+        1 => inc(mut vm, env)?
+        2 => times_inc(mut vm, env, args)?
+        3 => first(mut vm, env, args)?
+        _ => .Undefined
+    }
+}
+
+priv layer Bridge: web_js.HostBridge needs { web_js.HostBridge } {
+    fn call_host_native(
+        mut vm: web_js.Vm,
+        fid: web_js.FnId,
+        native_id: u32,
+        receiver: web_js.Value,
+        args: Vec<web_js.Value>,
+        is_construct: bool,
+        new_target: web_js.Value,
+    ) -> web_js.Value fails { web_js.ExecError } {
+        let _ = receiver
+        let _ = is_construct
+        let _ = new_target
+        provide { web_js.HostBridge.None, Bridge } { call(mut vm, fid, native_id, args)? }
+    }
+    ..
+}
+
+priv fn program(mut vm: web_js.Vm, n: f64) -> () needs { web_js.HostBridge, std.sys.Stdio } fails { web_js.ExecError } {
+    let env = vm.heap.alloc_env(.Some(vm.global_env))
+    vm.heap.env_define(env, "counter", num(0.0))
+    let t0 = web_js.open_new_function(mut vm, 0, "fib", 1, env, true)
+    vm.heap.env_define(env, "fib", t0)
+    let t1 = web_js.invoke_value(mut vm, t0, .Undefined, [num(n)])?
+    log(mut vm, t1)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio, std.sys.SystemEnv, web_js.HostBridge.None, Bridge } {
+        let n = (try std.num.parse_f64(std.os.args()[0])).ok() ?? 1.0
+        let vm = web_js.Vm.new()
+        vm.has_host = true
+        vm.max_instructions = std.u64.MAX
+        try { program(mut vm, n)?; 0 } catch {
+            web_js.ExecError.JsThrow(v) => { std.sys.Stdio.eprintln(web_js.format_uncaught(vm.heap, v)); 1 }
+            web_js.ExecError.VmError(_) => { std.sys.Stdio.eprintln("engine error"); 1 }
+        }
+    }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "ts2blood",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Translates TypeScript to Blood",
+  "type": "module",
+  "bin": { "ts2blood": "dist/cli.js" },
+  "scripts": { "build": "tsc -p ." },
+  "dependencies": { "typescript": "6.0.3" }
+}

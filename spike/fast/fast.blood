@@ -1,0 +1,8 @@
+namespace fast
+// What a typed version of fib(n: number) could look like: plain numbers, no engine.
+priv fn fib(n: f64) -> f64 { if n < 2.0 { n } else { fib(n - 1.0) + fib(n - 2.0) } }
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let n = (try std.num.parse_f64(std.os.args()[0])).ok() ?? 1.0
+    std.sys.Stdio.eprintln("${fib(n)}")
+    0
+}

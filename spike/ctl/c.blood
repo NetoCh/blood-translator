@@ -1,0 +1,10 @@
+namespace c
+pub type N = u64
+@derive(Copy)
+pub enum V {
+    A(f64)
+    B
+}
+pub type W = V
+pub fn g(x: W) -> N { match x { .A(_) => 1, .B => 2 } }
+pub fn main() -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("alias ${g(W.B)} ${g(.A(1.5))}"); 0 }

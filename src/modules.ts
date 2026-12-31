@@ -1,0 +1,176 @@
+// Finds every file a program needs, and works out which variable of which file each import means.
+import ts from "typescript";
+import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { Refused, open, parsed, type Loaded } from "./load.js";
+import { isCommonJs, resolve } from "./resolve.js";
+
+/** A variable of a module, or a module's namespace object (`name` is null). */
+export interface Target { module: number; name: string | null }
+
+export interface Links {
+  index: number;
+  file: string;
+  imports: Map<string, Target>; // by local name
+  exports: [string, Target][];
+  /** Specifiers of `import("x")` and `require("x")`. -1: the package isn't installed, so it fails when it runs, as in Node. */
+  asked: Map<string, number>;
+  commonJs: string[] | null; // for CommonJS files: the names other files can import
+}
+export interface Module { file: string; loaded: Loaded; links: Links | null; order: number[] }
+
+interface Raw {
+  file: string; loaded: Loaded; needs: number[]; asked: Map<string, number>; commonJs: string[] | null;
+  imports: Map<string, { from: number; name: string | null }>;
+  own: Map<string, string>; // exported name to variable
+  passed: Map<string, { from: number; name: string | null }>; // export { a } from
+  all: number[]; // export * from
+  linked: boolean;
+}
+
+export const DEFAULT = "*default*", EXPORTS = "%exports";
+
+export function gather(entries: string[]): { modules: Module[] } {
+  const program = open(entries), raws: Raw[] = [], index = new Map<string, number>();
+
+  function add(file: string): number {
+    const known = index.get(file);
+    if (known !== undefined) return known;
+    const at = raws.length;
+    index.set(file, at);
+    const commonJs = isCommonJs(file);
+    const loaded = file.endsWith(".json") ? parsed(file, `export default JSON.parse(${JSON.stringify(readFileSync(file, "utf8")).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")});`)
+      : commonJs ? parsed(file, wrap(file)) : program.load(file);
+    const raw: Raw = { file, loaded, needs: [], asked: new Map(), commonJs: commonJs ? offered(loaded.js) : null, imports: new Map(), own: new Map(), passed: new Map(), all: [], linked: false };
+    raws.push(raw);
+    read(raw);
+    return at;
+  }
+
+  function find(raw: Raw, spec: ts.Expression, require: boolean): number {
+    if (!ts.isStringLiteralLike(spec)) throw new Refused(`${raw.loaded.where(spec)}: ts2blood cannot translate ${require ? "require" : "import"} of a name that is only known when the program runs yet`);
+    const got = resolve(spec.text, raw.file, require, program.alias(raw.file));
+    if (got && "builtin" in got) throw new Refused(`${raw.loaded.where(spec)}: ts2blood cannot translate Node's "${got.builtin}" module yet`);
+    return got ? add(got.file) : -1;
+  }
+  function must(raw: Raw, spec: ts.Expression): number {
+    const at = find(raw, spec, false);
+    if (at < 0) throw new Refused(`${raw.loaded.where(spec)}: cannot find ${spec.getText(raw.loaded.js)}`);
+    if (!raw.needs.includes(at)) raw.needs.push(at);
+    return at;
+  }
+
+  function read(raw: Raw): void {
+    const js = raw.loaded.js;
+    for (const s of js.statements) {
+      if (ts.isImportDeclaration(s)) {
+        raw.linked = true;
+        const from = must(raw, s.moduleSpecifier), c = s.importClause;
+        if (c?.name) raw.imports.set(c.name.text, { from, name: "default" });
+        if (c?.namedBindings && ts.isNamespaceImport(c.namedBindings)) raw.imports.set(c.namedBindings.name.text, { from, name: null });
+        else if (c?.namedBindings && ts.isNamedImports(c.namedBindings)) for (const e of c.namedBindings.elements) raw.imports.set(e.name.text, { from, name: (e.propertyName ?? e.name).text });
+      } else if (ts.isExportDeclaration(s)) {
+        const names = s.exportClause && ts.isNamedExports(s.exportClause) ? s.exportClause.elements : [];
+        if (!s.moduleSpecifier && !names.length) continue; // `export {}` only marks a file as a module
+        raw.linked = true;
+        if (!s.moduleSpecifier) { for (const e of names) raw.own.set(e.name.text, (e.propertyName ?? e.name).text); continue; }
+        const from = must(raw, s.moduleSpecifier);
+        if (!s.exportClause) raw.all.push(from);
+        else if (ts.isNamespaceExport(s.exportClause)) raw.passed.set(s.exportClause.name.text, { from, name: null });
+        else for (const e of names) raw.passed.set(e.name.text, { from, name: (e.propertyName ?? e.name).text });
+      } else if (ts.isExportAssignment(s)) { raw.linked = true; raw.own.set("default", DEFAULT); }
+      else if (ts.canHaveModifiers(s) && s.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
+        raw.linked = true;
+        const isDefault = s.modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
+        const names = ts.isVariableStatement(s) ? s.declarationList.declarations.flatMap((d) => bound(d.name)) : [(s as ts.FunctionDeclaration).name?.text ?? DEFAULT];
+        for (const n of names) raw.own.set(isDefault ? "default" : n, n);
+      }
+    }
+    const visit = (n: ts.Node): void => {
+      if (ts.isCallExpression(n)) {
+        const dynamic = n.expression.kind === ts.SyntaxKind.ImportKeyword, required = !!raw.commonJs && ts.isIdentifier(n.expression) && n.expression.text === "require";
+        if ((dynamic || required) && n.arguments.length) { const at = find(raw, n.arguments[0], required); raw.asked.set((n.arguments[0] as ts.StringLiteral).text, at); }
+      }
+      if (ts.isMetaProperty(n) && n.keywordToken === ts.SyntaxKind.ImportKeyword) raw.linked = true;
+      ts.forEachChild(n, visit);
+    };
+    visit(js);
+    if (raw.asked.size || raw.commonJs) raw.linked = true;
+  }
+
+  for (const e of entries) add(e);
+  // A file that others import needs its variables where they can reach them.
+  for (const r of raws) for (const n of [...r.needs, ...[...r.asked.values()].filter((x) => x >= 0)]) raws[n].linked = true;
+
+  /** The variable behind an exported name. Null when there is none, or two different ones through `export *`. */
+  function lookup(module: number, name: string, seen: Set<string> = new Set()): Target | null {
+    const key = `${module}:${name}`, r = raws[module];
+    if (seen.has(key)) return null;
+    seen.add(key);
+    if (r.commonJs) return name === "default" ? { module, name: EXPORTS } : r.commonJs.includes(name) ? { module, name: `%cjs:${name}` } : null;
+    const own = r.own.get(name);
+    if (own !== undefined) { const i = r.imports.get(own); return i ? i.name === null ? { module: i.from, name: null } : lookup(i.from, i.name, seen) : { module, name: own }; }
+    const passed = r.passed.get(name);
+    if (passed) return passed.name === null ? { module: passed.from, name: null } : lookup(passed.from, passed.name, seen);
+    if (name === "default") return null;
+    let hit: Target | null = null;
+    for (const from of r.all) {
+      const t = lookup(from, name, seen);
+      if (t && hit && (t.module !== hit.module || t.name !== hit.name)) return null;
+      hit ??= t;
+    }
+    return hit;
+  }
+  function names(module: number, seen = new Set<number>()): Set<string> {
+    const r = raws[module], out = new Set<string>(r.commonJs ? ["default", ...r.commonJs] : [...r.own.keys(), ...r.passed.keys()]);
+    if (seen.has(module)) return out;
+    seen.add(module);
+    for (const from of r.all) for (const n of names(from, seen)) if (n !== "default") out.add(n);
+    return out;
+  }
+  function order(module: number, seen: Set<number>): number[] {
+    if (seen.has(module)) return [];
+    seen.add(module);
+    return [...raws[module].needs.flatMap((n) => order(n, seen)), module];
+  }
+
+  const modules = raws.map((r, i): Module => {
+    if (!r.linked) return { file: r.file, loaded: r.loaded, links: null, order: [i] };
+    const imports = new Map<string, Target>();
+    for (const [local, { from, name }] of r.imports) {
+      const t = name === null ? { module: from, name: null } : lookup(from, name);
+      if (!t) throw new Refused(`${r.file}: ${raws[from].file} has no export named "${name}"`);
+      imports.set(local, t);
+    }
+    const exports: [string, Target][] = [];
+    // The order JavaScript lists a module's names in: by UTF-16 code units.
+    for (const n of [...names(i)].sort((a, b) => a < b ? -1 : a > b ? 1 : 0)) { const t = lookup(i, n); if (t) exports.push([n, t]); }
+    return { file: r.file, loaded: r.loaded, links: { index: i, file: r.file, imports, exports, asked: r.asked, commonJs: r.commonJs }, order: order(i, new Set()) };
+  });
+  return { modules };
+}
+
+function bound(n: ts.BindingName): string[] { return ts.isIdentifier(n) ? [n.text] : n.elements.flatMap((e) => ts.isBindingElement(e) ? bound(e.name) : []); }
+
+/** A CommonJS file runs inside a function that gets `exports`, `module` and the file's name. */
+function wrap(file: string): string {
+  const text = readFileSync(file, "utf8").replace(/^#!.*/, "");
+  return `export const module = { id: ${JSON.stringify(file)}, exports: {}, filename: ${JSON.stringify(file)}, loaded: false, children: [], paths: [] }; (function (exports, module, __filename, __dirname) { ${text}\n}).call(module.exports, module.exports, module, ${JSON.stringify(file)}, ${JSON.stringify(dirname(file))}); module.loaded = true;`;
+}
+
+/** The names a CommonJS file gives, as far as its text shows them. Node looks for the same patterns. */
+function offered(js: ts.SourceFile): string[] {
+  const out = new Set<string>();
+  const isExports = (n: ts.Node): boolean => ts.isIdentifier(n) ? n.text === "exports" : ts.isPropertyAccessExpression(n) && n.name.text === "exports" && ts.isIdentifier(n.expression) && n.expression.text === "module";
+  const visit = (n: ts.Node): void => {
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      if (ts.isPropertyAccessExpression(n.left) && isExports(n.left.expression)) out.add(n.left.name.text);
+      if (isExports(n.left) && ts.isObjectLiteralExpression(n.right)) for (const p of n.right.properties) if (p.name && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name))) out.add(p.name.text);
+    }
+    if (ts.isCallExpression(n) && n.expression.getText(js) === "Object.defineProperty" && n.arguments.length > 1 && isExports(n.arguments[0]) && ts.isStringLiteral(n.arguments[1])) out.add(n.arguments[1].text);
+    ts.forEachChild(n, visit);
+  };
+  visit(js);
+  out.delete("default");
+  return [...out];
+}

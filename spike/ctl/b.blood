@@ -1,0 +1,30 @@
+namespace b
+pub struct Bad { n: u64 }
+priv fn f(n: u64) -> u64 fails { Bad } { if n == 3 { fail Bad { n } } else { n } }
+// try/finally with a jump flag, inside a loop
+pub fn guarded(n: u64) -> u64 fails { Bad } {
+    let log: u64 = 0
+    for i in 0..n {
+        let jump: u32 = 0
+        let ret: u64 = 0
+        let r: Result<(), Bad> = try {
+            while true {
+                if i == 1 { jump = 2; break }
+                if i == 4 { ret = 7; jump = 1; break }
+                log += f(i)?
+                break
+            }
+        }
+        log += 10
+        if r is .Err(e) { fail e }
+        if jump == 1 { return ret + log }
+        if jump == 2 { continue }
+    }
+    log
+}
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let a = guarded(3) catch { Bad { n } => 900 + n }
+    let b = guarded(5) catch { Bad { n } => 900 + n }
+    std.sys.Stdio.eprintln("finally $a $b")
+    0
+}

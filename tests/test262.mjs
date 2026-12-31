@@ -1,0 +1,153 @@
+// Runs Test262's strict-mode tests through the translator: those of the language, or with --root those of other folders. Each test runs in a process of its own.
+// Usage: node tests/test262.mjs [--root test/built-ins,test/language] [--every N] [--from N] [--batch N] [--workers N] [PATH-PART...]
+import { appendFileSync, readdirSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { execFile } from "node:child_process";
+import ts from "typescript";
+import { writeWorkspace, translateModule, library } from "../dist/cli.js";
+import { lower } from "../dist/lower.js";
+import { Refused, syntaxProblem } from "../dist/load.js";
+import { gather } from "../dist/modules.js";
+import { emitMain, emitUnit } from "../dist/emit.js";
+
+const work = process.env.TS2BLOOD_WORK ?? join(process.env.HOME, "ts2blood-work");
+const corpus = join(work, "test262"), folders = [];
+let every = 1, from = 0, size = 150, workers = 2, roots = ["test/language"];
+for (let i = 2; i < process.argv.length; i++) {
+  const a = process.argv[i];
+  if (a === "--every") every = Number(process.argv[++i]);
+  else if (a === "--from") from = Number(process.argv[++i]);
+  else if (a === "--batch") size = Number(process.argv[++i]);
+  else if (a === "--workers") workers = Number(process.argv[++i]);
+  else if (a === "--root") roots = process.argv[++i].split(",").map((r) => r.replace(/\/$/, ""));
+  else folders.push(a);
+}
+const run = (cmd, args, options = {}) => new Promise((done) => execFile(cmd, args, { timeout: 20_000, maxBuffer: 1 << 26, encoding: "utf8", ...options }, (e, stdout, stderr) => done({ code: e ? (typeof e.code === "number" ? e.code : `killed ${e.signal}`) : 0, stdout, stderr })));
+const results = []; // { path, outcome: pass | fail | refused | not-run, why }
+const saved = join(work, "results", `translated-${roots.map((r) => r.split("/").slice(1).join("-")).join("+")}-${every}-${from}.json`);
+mkdirSync(join(work, "results"), { recursive: true }); writeFileSync(saved + "l", "");
+const note = (t, outcome, why = "") => { // also kept line by line, so that a long run can be read before it ends
+  const r = { path: t.path, outcome, why: why.slice(0, 300) };
+  results.push(r); appendFileSync(saved + "l", JSON.stringify(r) + "\n");
+};
+
+function* files(dir) {
+  for (const e of readdirSync(join(corpus, dir), { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) {
+    if (e.isDirectory()) yield* files(`${dir}/${e.name}`);
+    else if (e.name.endsWith(".js") && !e.name.includes("_FIXTURE")) yield `${dir}/${e.name}`;
+  }
+}
+const list = (meta, key) => {
+  const inline = new RegExp(`^ *${key}: *\\[([^\\]]*)\\]`, "m").exec(meta), block = new RegExp(`^ *${key}: *\\r?\\n((?: *- .*\\r?\\n?)+)`, "m").exec(meta);
+  return (inline ? inline[1].split(",") : block ? block[1].split("\n").map((l) => l.replace(/^ *- /, "")) : []).map((s) => s.trim()).filter(Boolean);
+};
+function read(path) {
+  const source = readFileSync(join(corpus, path), "utf8"), meta = /\/\*---([\s\S]*?)---\*\//.exec(source)?.[1] ?? "";
+  const negative = /^negative:/m.test(meta) ? { phase: /phase: *(\w+)/.exec(meta)?.[1], type: /type: *(\w+)/.exec(meta)?.[1] } : null;
+  return { path, source, flags: list(meta, "flags"), includes: list(meta, "includes"), features: list(meta, "features"), negative };
+}
+function toBlood(name, source, first, file) {
+  // Only `using` and decorators need TypeScript's lowering; everything else is translated as written.
+  if (/\busing\b|(^|\s)@\w/m.test(source.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "")))
+    source = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2024, module: ts.ModuleKind.ESNext }, fileName: "test.ts" }).outputText;
+  const js = ts.createSourceFile(file, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS);
+  if (js.parseDiagnostics.length) throw new SyntaxError(ts.flattenDiagnosticMessageText(js.parseDiagnostics[0].messageText, " "));
+  const wrong = syntaxProblem(js);
+  if (wrong) throw new SyntaxError(wrong);
+  const { fns } = lower(js, (n) => { const p = js.getLineAndCharacterOfPosition(n.getStart(js)); return `${file}:${p.line + 1}:${p.character + 1}`; }, first);
+  return { file: name, entry: true, namespace: `app.${name}`, firstId: first, count: fns.length, text: emitUnit(`app.${name}`, file, fns) };
+}
+
+// The helpers every test may use, translated once. They become globals.
+const needed = ["assert.js", "sta.js", "doneprintHandle.js"];
+const tests = [];
+let seen = 0;
+for (const path of roots.flatMap((r) => [...files(r)])) {
+  if (folders.length && !folders.some((f) => path.includes(f))) continue;
+  if (seen++ % every !== from) continue;
+  const t = read(path);
+  if (t.flags.includes("noStrict") || t.flags.includes("raw")) continue; // TypeScript files are always strict
+  if (/\$262\b/.test(t.source)) { note(t, "not-run", "needs the test host's own functions ($262)"); continue; }
+  tests.push(t);
+  for (const i of t.includes) if (!needed.includes(i)) needed.push(i);
+}
+const usable = needed.filter((f) => !/\$262\b/.test(readFileSync(join(corpus, "harness", f), "utf8")));
+const helperText = usable.map((f) => readFileSync(join(corpus, "harness", f), "utf8")).join("\n;\n");
+const names = ts.createSourceFile("h.js", helperText, ts.ScriptTarget.ESNext, true).statements.flatMap((s) =>
+  ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s) ? [s.name.text] : ts.isVariableStatement(s) ? s.declarationList.declarations.filter((d) => ts.isIdentifier(d.name)).map((d) => d.name.text) : []);
+const helper = `var print = (...a) => console.log(...a);\n${helperText}\n;for (const [k, v] of Object.entries({ print, ${[...new Set(names)].join(", ")} })) Object.defineProperty(globalThis, k, { value: v, writable: true, configurable: true, enumerable: false });`;
+
+const base = [];
+for (const m of gather([library]).modules) base.push(translateModule(m, `ts2b_part${base.length}`, base.reduce((n, u) => n + u.count, 0), false));
+base.push({ ...toBlood("ts2b_harness", helper, base.reduce((n, u) => n + u.count, 0), "harness.js"), entry: false });
+
+// Translate everything first: that is quick, and shows what is refused.
+const ready = [];
+for (const t of tests) {
+  t.id = `t${ready.length}`;
+  try { toBlood(t.id, t.source, 0, t.path); }
+  catch (e) {
+    const early = t.negative && (t.negative.phase === "parse" || t.negative.phase === "early" || t.negative.phase === "resolution");
+    if (e instanceof SyntaxError) { note(t, early ? "pass" : "refused", `syntax: ${e.message}`); continue; }
+    if (e instanceof Refused) { note(t, "refused", e.message); continue; } // also when an error was expected: it was not found for that reason
+    note(t, "fail", `translator crashed: ${e.message}`); continue;
+  }
+  if (t.negative && t.negative.phase !== "runtime") { note(t, "fail", "should have been refused: " + t.negative.type); continue; }
+  ready.push(t);
+}
+console.log(`${tests.length} tests: ${ready.length} to build and run, ${results.length} settled by translating`);
+
+const batches = [];
+for (let i = 0; i < ready.length; i += size) batches.push(ready.slice(i, i + size));
+const cores = Number(process.env.JOBS ?? 6);
+async function build(batch, w) {
+  const dir = join(work, "build", `t262-${w}`), program = join(work, "out", `t262-${w}`);
+  for (;;) {
+    if (!batch.length) return null;
+    const units = [...base];
+    let next = base.at(-1).firstId + base.at(-1).count;
+    for (const t of batch) { const u = toBlood(t.id, t.source, next, t.path); units.push(u); next += u.count; }
+    const blood = new Map(units.map((u) => [`${u.namespace.slice(4)}.blood`, u.text]));
+    blood.set("main.blood", emitMain(units, true, [0, base.length - 1]));
+    writeWorkspace(dir, blood);
+    const built = await run("blood", ["build", "--dev", "--all-errors", "app.main", "-o", program], { cwd: dir, timeout: 600_000 });
+    if (built.code === 0) return program;
+    // Tests whose Blood code is refused are recorded; the others get another try.
+    const said = built.stdout + built.stderr, wrong = new Set([...said.matchAll(/app\/(t\d+)\.blood/g)].map((m) => m[1]));
+    if (!wrong.size) { for (const t of batch) note(t, "fail", `batch did not build: ${said.slice(0, 200)}`); return null; }
+    for (const t of batch) if (wrong.has(t.id)) note(t, "fail", "Blood refused the code: " + (said.split("\n").find((l) => l.includes(`app/${t.id}.blood`)) ?? "").trim());
+    batch = batch.filter((t) => !wrong.has(t.id));
+    batch.kept = batch;
+    current.set(w, batch);
+  }
+}
+const current = new Map();
+async function check(t, program) {
+  const r = await run(program, [t.id]);
+  if (t.negative) return note(t, r.code === 1 && r.stderr.includes(`Uncaught ${t.negative.type}`) ? "pass" : "fail", `expected ${t.negative.type}: ${r.stderr.slice(0, 200)}`);
+  if (r.code !== 0 && r.code !== 13) return note(t, "fail", r.stderr.trim().split("\n")[0] || `exit ${r.code}`);
+  if (t.flags.includes("async")) return note(t, r.stdout.includes("Test262:AsyncTestComplete") ? "pass" : "fail", r.stdout.slice(0, 200) || "never finished");
+  note(t, "pass");
+}
+let at = 0;
+const start = Date.now();
+await Promise.all([...Array(Math.min(workers, batches.length)).keys()].map(async (w) => {
+  while (at < batches.length) {
+    const n = at++, batch = batches[n], t0 = Date.now();
+    current.set(w, batch);
+    const program = await build(batch, w), left = [...current.get(w)], count = left.length, t1 = Date.now();
+    if (program) await Promise.all([...Array(Math.max(1, Math.floor(cores / workers))).keys()].map(async () => { while (left.length) await check(left.pop(), program); }));
+    console.log(`batch ${n + 1}/${batches.length}: ${count} tests, built in ${((t1 - t0) / 1000).toFixed(0)} s, ran in ${((Date.now() - t1) / 1000).toFixed(0)} s (${((Date.now() - start) / 60000).toFixed(1)} min so far)`);
+  }
+}));
+const count = (o) => results.filter((r) => r.outcome === o).length;
+for (const r of roots) { const of = results.filter((x) => x.path.startsWith(r + "/")), n = (o) => of.filter((x) => x.outcome === o).length; if (roots.length > 1) console.log(`${r}: pass ${n("pass")}, fail ${n("fail")}, refused ${n("refused")}, not run ${n("not-run")}, of ${of.length}`); }
+console.log(`pass ${count("pass")}, fail ${count("fail")}, refused ${count("refused")}, not run ${count("not-run")}, of ${results.length}`);
+writeFileSync(saved, JSON.stringify(results, null, 1));
+const groups = new Map();
+for (const r of results) if (r.outcome === "fail" || r.outcome === "refused") {
+  const why = r.why.replace(/^\S*test\/\S+:\d+:\d+: /, "").replace(/[«"'].*?[»"']/g, "…").replace(/\d+/g, "N").slice(0, 90), key = `${r.outcome}: ${why}`;
+  groups.set(key, [...(groups.get(key) ?? []), r.path]);
+}
+for (const [k, p] of [...groups].sort((a, b) => b[1].length - a[1].length).slice(0, Number(process.env.SHOW ?? 30))) console.log(`${String(p.length).padStart(5)}  ${k}\n       ${p[0].replace("test/", "")}`);

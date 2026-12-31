@@ -1,0 +1,160 @@
+namespace js
+
+// Operators and conversions.
+
+pub fn truthy(vm: web_js.Vm, v: web_js.Value) -> bool { v.is_truthy(vm.heap) }
+pub fn equal(vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> bool { l.strict_eq(r, vm.heap) }
+pub fn is_undefined(v: web_js.Value) -> bool { v is .Undefined }
+pub fn is_nullish(v: web_js.Value) -> bool { v is .Undefined || v is .Null }
+
+pub fn add(mut vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if l is .Number(a) && r is .Number(b) { return .Number(a + b) }
+    if web_js.open_join(mut vm, l, r) is .Some(joined) { return joined }
+    web_js.open_binary(mut vm, .Add, l, r)?
+}
+pub fn sub(mut vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if l is .Number(a) && r is .Number(b) { return .Number(a - b) }
+    web_js.open_binary(mut vm, .Sub, l, r)?
+}
+pub fn mul(mut vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if l is .Number(a) && r is .Number(b) { return .Number(a * b) }
+    web_js.open_binary(mut vm, .Mul, l, r)?
+}
+pub fn div(mut vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if l is .Number(a) && r is .Number(b) { return .Number(a / b) }
+    web_js.open_binary(mut vm, .Div, l, r)?
+}
+pub fn rem(mut vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if l is .Number(a) && r is .Number(b) { return .Number(a % b) }
+    web_js.open_binary(mut vm, .Rem, l, r)?
+}
+pub fn pow(mut vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } { web_js.open_binary(mut vm, .Pow, l, r)? }
+pub fn bit_and(mut vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if l is .Number(a) && r is .Number(b) { return .Number(std.u32.cast_signed(web_js.js_to_uint32(a) & web_js.js_to_uint32(b)).to_f64()) }
+    web_js.open_binary(mut vm, .BitAnd, l, r)?
+}
+pub fn bit_or(mut vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if l is .Number(a) && r is .Number(b) { return .Number(std.u32.cast_signed(web_js.js_to_uint32(a) | web_js.js_to_uint32(b)).to_f64()) }
+    web_js.open_binary(mut vm, .BitOr, l, r)?
+}
+pub fn bit_xor(mut vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if l is .Number(a) && r is .Number(b) { return .Number(std.u32.cast_signed(web_js.js_to_uint32(a) ^ web_js.js_to_uint32(b)).to_f64()) }
+    web_js.open_binary(mut vm, .BitXor, l, r)?
+}
+pub fn shl(mut vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } { web_js.open_binary(mut vm, .Shl, l, r)? }
+pub fn shr(mut vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } { web_js.open_binary(mut vm, .Shr, l, r)? }
+pub fn ushr(mut vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } { web_js.open_binary(mut vm, .Ushr, l, r)? }
+
+pub fn less(mut vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> bool needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if l is .Number(a) && r is .Number(b) { return a < b }
+    web_js.open_binary(mut vm, .Lt, l, r)?.is_truthy(vm.heap)
+}
+pub fn at_most(mut vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> bool needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if l is .Number(a) && r is .Number(b) { return a <= b }
+    web_js.open_binary(mut vm, .Le, l, r)?.is_truthy(vm.heap)
+}
+pub fn greater(mut vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> bool needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if l is .Number(a) && r is .Number(b) { return a > b }
+    web_js.open_binary(mut vm, .Gt, l, r)?.is_truthy(vm.heap)
+}
+pub fn at_least(mut vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> bool needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if l is .Number(a) && r is .Number(b) { return a >= b }
+    web_js.open_binary(mut vm, .Ge, l, r)?.is_truthy(vm.heap)
+}
+pub fn loosely_equal(mut vm: web_js.Vm, l: web_js.Value, r: web_js.Value) -> bool needs { web_js.HostBridge } fails { web_js.ExecError } { web_js.open_loose_eq(mut vm, l, r)? }
+pub fn has(mut vm: web_js.Vm, key: web_js.Value, target: web_js.Value) -> bool needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if !web_js.is_js_object_like(target) {
+        let k = if key is .Symbol(_) { "Symbol()" } else { web_js.to_string_vm(mut vm, key)? }
+        fail type_error(mut vm, "Cannot use 'in' operator to search for '$k' in ${vm.display(target)}")
+    }
+    web_js.open_in(mut vm, key, target)?
+}
+pub fn instance_of(mut vm: web_js.Vm, v: web_js.Value, target: web_js.Value) -> bool needs { web_js.HostBridge } fails { web_js.ExecError } { web_js.open_instance_of(mut vm, v, target)? }
+
+pub fn negate(mut vm: web_js.Vm, v: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } { web_js.open_unary(mut vm, .Neg, v)? }
+pub fn to_number(mut vm: web_js.Vm, v: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } { web_js.open_unary(mut vm, .Pos, v)? }
+pub fn bit_not(mut vm: web_js.Vm, v: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } { web_js.open_unary(mut vm, .BitNot, v)? }
+pub fn to_numeric(mut vm: web_js.Vm, v: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } { if v is .Number(_) { v } else { web_js.open_to_numeric(mut vm, v)? } }
+pub fn increment(mut vm: web_js.Vm, v: web_js.Value) -> web_js.Value { if v is .Number(n) { .Number(n + 1.0) } else { web_js.open_step(mut vm.heap, v, true) } }
+pub fn decrement(mut vm: web_js.Vm, v: web_js.Value) -> web_js.Value { if v is .Number(n) { .Number(n - 1.0) } else { web_js.open_step(mut vm.heap, v, false) } }
+
+pub fn to_text(mut vm: web_js.Vm, v: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if v is .Str(_) { return v }
+    let s = web_js.to_string_vm(mut vm, v)?
+    .Str(vm.heap.alloc_str(s))
+}
+
+/// Text or a symbol, ready to use as a property name. `obj` is checked first, as JavaScript does.
+pub fn to_key(mut vm: web_js.Vm, obj: web_js.Value, v: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let _ = obj
+    if v is .Number(_) || v is .Str(_) || v is .Symbol(_) { return v }
+    let key = web_js.to_prop_key_vm(mut vm, v)?
+    if key.starts_with("\0sym:") {
+        let n = (try std.num.parse_u64(key[5..key.len()])).ok() ?? 0
+        return .Symbol(web_js.SymId { raw: n.to_u32() })
+    }
+    .Str(vm.heap.alloc_str(key))
+}
+
+/// The key of `obj[v]` where it is read and then written. `undefined[v]` fails before `v` becomes text.
+pub fn element_key(mut vm: web_js.Vm, obj: web_js.Value, v: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if is_nullish(obj) { return v }
+    to_key(mut vm, obj, v)?
+}
+
+pub fn text(mut vm: web_js.Vm, s: str) -> web_js.Value { .Str(vm.heap.alloc_str(s)) }
+
+/// Text that isn't valid Unicode, given as UTF-16 units.
+pub fn text_units(mut vm: web_js.Vm, units: Vec<u16>) -> web_js.Value { .Str(vm.heap.alloc_str(web_js.str_from_utf16_units(units))) }
+
+pub fn bigint(mut vm: web_js.Vm, digits: str) -> web_js.Value {
+    match web_js.open_bigint(mut vm.heap, digits) {
+        .Some(id) => .BigInt(id)
+        .None => .Undefined
+    }
+}
+
+pub fn regexp(mut vm: web_js.Vm, pattern: str, flags: str) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    .RegExp(web_js.compile_js_regexp_full(mut vm, pattern, flags)?)
+}
+
+/// A template literal: `between[0] values[0] between[1] ...`.
+pub fn join(mut vm: web_js.Vm, between: Vec<str>, values: Vec<web_js.Value>) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let out = text(mut vm, between[0])
+    for i in 0..values.len() {
+        out = add(mut vm, out, values[i])?
+        let t = text(mut vm, between[i + 1])
+        out = add(mut vm, out, t)?
+    }
+    out
+}
+
+pub fn type_of(mut vm: web_js.Vm, v: web_js.Value) -> web_js.Value {
+    let s = web_js.open_type_of(vm, v)
+    text(mut vm, s)
+}
+
+pub fn type_error(mut vm: web_js.Vm, message: str) -> web_js.ExecError { .JsThrow(web_js.new_js_error(mut vm.heap, "TypeError", message)) }
+pub fn reference_error(mut vm: web_js.Vm, message: str) -> web_js.ExecError { .JsThrow(web_js.new_js_error(mut vm.heap, "ReferenceError", message)) }
+pub fn throw_type_error(mut vm: web_js.Vm, message: str) -> () fails { web_js.ExecError } { fail type_error(mut vm, message) }
+pub fn throw_reference_error(mut vm: web_js.Vm, message: str) -> () fails { web_js.ExecError } { fail reference_error(mut vm, message) }
+
+/// Lets a `try` surround code that can't fail.
+pub fn may_fail() -> () fails { web_js.ExecError } { if false { fail web_js.ExecError.JsThrow(.Undefined) } }
+
+/// What a `try` caught. Failures of the engine itself aren't JavaScript exceptions and go on.
+pub fn thrown(r: Result<(), web_js.ExecError>) -> Option<web_js.Value> fails { web_js.ExecError } {
+    match r {
+        .Ok(_) => .None
+        .Err(.JsThrow(v)) => .Some(v)
+        .Err(.VmError(e)) => fail web_js.ExecError.VmError(e.clone())
+    }
+}
+
+pub fn rethrow(r: Result<(), web_js.ExecError>) -> () fails { web_js.ExecError } {
+    match r {
+        .Ok(_) => {}
+        .Err(.JsThrow(v)) => fail web_js.ExecError.JsThrow(v)
+        .Err(.VmError(e)) => fail web_js.ExecError.VmError(e.clone())
+    }
+}

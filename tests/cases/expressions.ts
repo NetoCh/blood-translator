@@ -1,0 +1,33 @@
+// Operators, evaluation order, short circuits, assignment forms, templates, optional chains.
+const log: string[] = [];
+const t = <T>(name: string, v: T): T => { log.push(name); return v; };
+const flush = () => { console.log(log.join(",")); log.length = 0; };
+
+console.log(t("a", 1) + t("b", 2) * t("c", 3)); flush();
+const o: any = { n: 1, s: "x", nested: { k: 5 } };
+t("obj", o)[t("key", "n")] = t("val", 9); flush();
+console.log(o.n);
+let x = 1;
+console.log(x + (x = 5) + x);
+console.log(x++ + ++x, x-- - --x, x);
+o.n++; ++o.n; o["n"] += 2; o.n **= 2; console.log(o.n);
+o.missing ??= "set"; o.missing ||= "no"; o.missing &&= "yes"; console.log(o.missing);
+console.log(null ?? "d", 0 ?? "d", 0 || "d", "" && "d", !0, !!"a");
+console.log(5 / 2 | 0, -7 % 3, 1 << 31, -1 >>> 0, -1 >> 1, ~5, 6 & 3, 6 | 3, 6 ^ 3);
+console.log("10" * (2 as any) as any, "3" + 4, +"12", -"4" as any, +"abc", +[], +{});
+console.log(1 < 2, "b" > "a", "10" < "9", null == undefined, null === undefined as any, NaN === NaN, "1" == (1 as any));
+console.log(typeof 1, typeof "s", typeof undefined, typeof null, typeof {}, typeof (() => 1), typeof Symbol.iterator, typeof 1n);
+console.log(o?.nested?.k, o?.gone?.k.z.w, o.gone?.(), o.toString?.call(1), o.nested?.["k"]);
+console.log(delete o.s, "s" in o, "n" in o, o instanceof Object, [] instanceof Array);
+console.log(`sum ${1 + 2} and ${[1, 2]} $ {} \${x} ${`inner ${x}`}`);
+console.log(0.1 + 0.2, 1e21, 1e-7, 123456789012345680000, -0, 0xff, 1_000, 5e-324, 1.7976931348623157e308);
+console.log((1, 2, 3), void 0, x > 0 ? "pos" : "neg");
+console.log(2n ** 64n, 7n / 2n, -5n % 3n, 1n < 2, 2n == (2 as any));
+const tag = (s: TemplateStringsArray, ...v: unknown[]) => s.raw.join("|") + "/" + s.join("|") + "/" + v.join(",");
+console.log(tag`a${1}\n${2}b`);
+console.log([1, , 3].length, 1 in [1, , 3], [...[1, 2], ...new Set([3, 4])].join());
+console.log(JSON.stringify({ ...o, extra: 1, ...null, ...[7, 8] }), JSON.stringify({ ["k" + 1]: 1, get g() { return 4; }, "q-r": 2, 3: 3 }));
+console.log(Math.max(...[1, 5, 3], 4), String.fromCharCode(...[72, 105]));
+console.log("é😀".length, [..."é😀"].length, "\u{1F600}" === "😀", "a\tb\\n\"'");
+console.log(/a(\d+)/gi.exec("xA12")?.[1], "a-b-c".replace(/-/g, "+"), /[$]{2}/.test("$$"));
+console.log("before " + "\ud83d".length, "\ud83d" + "\ude00" === "😀");

@@ -1,0 +1,194 @@
+namespace js
+
+// Functions that stop and go on: generators, async functions and async generators.
+
+@derive(Copy, Eq)
+pub enum Flavor {
+    Generator
+    Async
+    AsyncGenerator
+}
+/// How a stopped function goes on: with a value, with an error thrown where it stopped, or by returning from there.
+@derive(Copy, Eq)
+pub enum Mode {
+    Next
+    Throw
+    Return
+}
+@derive(Copy, Eq)
+pub enum Stop {
+    Start
+    Yield
+    Await
+}
+
+pub fn how(mode: Mode) -> u32 { if mode == .Throw { 1 } else if mode == .Return { 2 } else { 0 } }
+pub fn no_call() -> Call { Call { receiver: .Undefined, callee: .Undefined, target: .Undefined, constructs: false } }
+
+pub fn resumable(mut vm: web_js.Vm, f: web_js.Value, flavor: Flavor) {
+    let .Function(fid) = f else { return }
+    let i = fid.raw.to_u64()
+    vm.heap.functions[i].is_async = flavor != .Generator
+    vm.heap.functions[i].is_generator = flavor != .Async
+    if flavor != .Async { let _ = vm.heap.ensure_fn_prototype(fid) }
+}
+
+pub fn begin(mut vm: web_js.Vm, env: web_js.EnvId, call: Call, flavor: Flavor) -> web_js.GeneratorId {
+    let g = vm.heap.alloc_generator(web_js.TRANSLATED, env, env)
+    hold(mut vm, .Generator(g))
+    let i = g.raw.to_u64()
+    vm.heap.generators[i].is_async = flavor != .Generator
+    let promise: web_js.Value = if flavor == .Async { .Promise(vm.heap.alloc_promise()) } else { .Undefined }
+    vm.heap.generators[i].stack = [call.callee, promise]
+    if flavor != .Async && call.callee is .Function(fid) {
+        let props = vm.heap.ensure_fn_props(fid)
+        if vm.heap.get_own_prop(props, "prototype") is .Some(.Object(p)) { vm.heap.generators[i].proto_override = .Some(p) }
+    }
+    g
+}
+/// What the first call of the function gives: its promise, or the generator.
+pub fn began(mut vm: web_js.Vm, g: web_js.GeneratorId, flavor: Flavor, move first: Result<web_js.Value, web_js.ExecError>) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if flavor == .Async {
+        let promise = vm.heap.generators[g.raw.to_u64()].stack[1]
+        web_js.open_async_outcome(mut vm, g, move first)?
+        return promise
+    }
+    match move first {
+        .Ok(_) => .Generator(g)
+        .Err(e) => fail e
+    }
+}
+
+pub fn state(mut vm: web_js.Vm, g: web_js.GeneratorId) -> u64 {
+    let i = g.raw.to_u64()
+    vm.heap.generators[i].await_mode = web_js.FINISHED
+    vm.heap.generators[i].pc
+}
+pub fn stop(mut vm: web_js.Vm, g: web_js.GeneratorId, next: u64, env: web_js.EnvId, how: Stop, kept: Vec<web_js.Value>) {
+    let i = g.raw.to_u64()
+    vm.heap.generators[i].pc = next
+    vm.heap.generators[i].cur_env = env
+    vm.heap.generators[i].await_mode = if how == .Await { web_js.STOPPED_AWAIT } else { web_js.STOPPED_YIELD }
+    vm.heap.generators[i].stack.truncate(2)
+    for v in kept { vm.heap.generators[i].stack.push(v) }
+}
+pub fn slot(vm: web_js.Vm, g: web_js.GeneratorId, n: u64) -> web_js.Value { vm.heap.generators[g.raw.to_u64()].stack[n + 2] }
+pub fn slot_flag(vm: web_js.Vm, g: web_js.GeneratorId, n: u64) -> bool { slot(vm, g, n) is .Bool(true) }
+pub fn slot_count(vm: web_js.Vm, g: web_js.GeneratorId, n: u64) -> u32 { if slot(vm, g, n) is .Number(x) { x.to_u32() } else { 0 } }
+pub fn slot_scope(vm: web_js.Vm, g: web_js.GeneratorId, n: u64) -> web_js.EnvId { web_js.EnvId { raw: slot_count(vm, g, n) } }
+pub fn slot_list(vm: web_js.Vm, g: web_js.GeneratorId, n: u64) -> Vec<web_js.Value> {
+    let out: Vec<web_js.Value> = []
+    if slot(vm, g, n) is .Array(a) { for i in 0..vm.heap.arrays[a.raw.to_u64()].items.len() { out.push(vm.heap.arrays[a.raw.to_u64()].items[i].to_value()) } }
+    out
+}
+pub fn list_value(mut vm: web_js.Vm, list: Vec<web_js.Value>) -> web_js.Value { array(mut vm, list) }
+pub fn slot_result(vm: web_js.Vm, g: web_js.GeneratorId, n: u64) -> Result<(), web_js.ExecError> {
+    if slot(vm, g, n) is .Array(a) { .Err(.JsThrow(vm.heap.array_get(a, 0))) } else { .Ok(()) }
+}
+pub fn result_value(mut vm: web_js.Vm, r: Result<(), web_js.ExecError>) -> web_js.Value {
+    match r {
+        .Err(.JsThrow(v)) => array(mut vm, [v])
+        _ => .Undefined
+    }
+}
+/// What a block threw. Failures of the engine itself go on.
+pub fn failed(r: Result<(), web_js.ExecError>) -> web_js.Value fails { web_js.ExecError } { thrown(r)? ?? .Undefined }
+
+/// Reads how the engine wants a stopped function to go on.
+pub fn resumption(receiver: web_js.Value, args: Vec<web_js.Value>, how: web_js.Value) -> (web_js.GeneratorId, Mode, web_js.Value) {
+    let g = if receiver is .Generator(id) { id } else { web_js.GeneratorId { raw: 0 } }
+    let mode: Mode = if how is .Number(n) { if n == 1.0 { .Throw } else if n == 2.0 { .Return } else { .Next } } else { .Next }
+    (g, mode, arg(args, 0))
+}
+
+// Iterating asynchronously. The iterator record is the same as in objects.blood; `\0sync` marks
+// an ordinary iterator whose values are waited for.
+
+pub fn is_present(v: web_js.Value) -> bool { !(v is .Uninitialized) }
+
+pub fn iterate_async(mut vm: web_js.Vm, v: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if is_nullish(v) { fail type_error(mut vm, "${vm.display(v)} is not async iterable") }
+    let method = get_at(mut vm, v, .Symbol(vm.sym_async_iterator))?
+    if is_nullish(method) {
+        let it = iterate(mut vm, v)?
+        if it is .Object(w) { vm.heap.set_prop(w, "\0sync", .Bool(true)) }
+        return it
+    }
+    let iter = call(mut vm, method, v, [], "${vm.display(v)}[Symbol.asyncIterator]")?
+    if !web_js.is_js_object_like(iter) { fail type_error(mut vm, "Result of the Symbol.asyncIterator method is not an object") }
+    let next = get(mut vm, iter, "next")?
+    let w = vm.heap.alloc_object_with_proto(.None)
+    vm.heap.set_prop(w, "\0iter", iter)
+    vm.heap.set_prop(w, "\0next", next)
+    vm.heap.set_prop(w, "\0done", .Bool(false))
+    .Object(w)
+}
+priv fn field(vm: web_js.Vm, it: web_js.Value, key: str) -> web_js.Value { if it is .Object(w) { vm.heap.get_own_prop(w, key) ?? .Undefined } else { .Undefined } }
+priv fn set_field(mut vm: web_js.Vm, it: web_js.Value, key: str, v: web_js.Value) { if it is .Object(w) { vm.heap.set_prop(w, key, v) } }
+priv fn is_sync(vm: web_js.Vm, it: web_js.Value) -> bool { truthy(vm, field(vm, it, "\0sync")) }
+
+/// Asks for the next value. The result is to be waited for and given to `async_step`.
+pub fn async_next(mut vm: web_js.Vm, it: web_js.Value, sent: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    set_field(mut vm, it, "\0done", .Bool(true))
+    let r = web_js.invoke_value(mut vm, field(vm, it, "\0next"), field(vm, it, "\0iter"), [sent])?
+    if is_sync(vm, it) { when_settled(mut vm, r)? } else { r }
+}
+/// For an ordinary iterator's result: a promise of the same result with its value waited for.
+priv fn when_settled(mut vm: web_js.Vm, r: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if !web_js.is_js_object_like(r) { fail type_error(mut vm, "Iterator result ${vm.display(r)} is not an object") }
+    let done = truthy(vm, get(mut vm, r, "done")?)
+    let v = get(mut vm, r, "value")?
+    let p = web_js.open_promise_resolve(mut vm, v)?
+    let wrap = vm.heap.alloc_host_native_fn(if done { WRAP_DONE } else { WRAP }, "")
+    web_js.promise_then(mut vm, p, .Function(wrap), .Undefined)
+}
+pub fn async_step(mut vm: web_js.Vm, it: web_js.Value, r: web_js.Value) -> bool needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if delegate_done(mut vm, it, r)? { return false }
+    set_field(mut vm, it, "\0done", .Bool(false))
+    true
+}
+/// Starts closing an iterator that isn't finished. The result is to be waited for, if there is one.
+pub fn async_close(mut vm: web_js.Vm, it: web_js.Value, result: Result<(), web_js.ExecError>) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if truthy(vm, field(vm, it, "\0done")) { return .Uninitialized }
+    set_field(mut vm, it, "\0done", .Bool(true))
+    let iter = field(vm, it, "\0iter")
+    let closing = try {
+        let method = get(mut vm, iter, "return")?
+        if is_nullish(method) { return .Uninitialized }
+        let r = call(mut vm, method, iter, [], "iterator.return")?
+        if is_sync(vm, it) { when_settled(mut vm, r)? } else { r }
+    }
+    match move closing {
+        .Ok(v) => v
+        .Err(e) => { if result.is_err() { return .Uninitialized }
+            fail e }
+    }
+}
+pub fn check_closed(mut vm: web_js.Vm, r: web_js.Value) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if !web_js.is_js_object_like(r) { fail type_error(mut vm, "${vm.display(r)} is not an object") }
+}
+
+/// One step of `yield*`: passes a value (0), an error (1) or an early return (2) to the inner iterator.
+pub fn delegate(mut vm: web_js.Vm, it: web_js.Value, how: u32, sent: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let iter = field(vm, it, "\0iter")
+    let waits = is_sync(vm, it)
+    if how == 0 {
+        let r = web_js.invoke_value(mut vm, field(vm, it, "\0next"), iter, [sent])?
+        return if waits { when_settled(mut vm, r)? } else { r }
+    }
+    let method = get(mut vm, iter, if how == 1 { "throw" } else { "return" })?
+    if is_nullish(method) {
+        if how == 2 { return web_js.open_iter_result(mut vm, sent, true) }
+        web_js.open_iter_close(mut vm, it, false)?
+        fail type_error(mut vm, "The iterator does not provide a 'throw' method")
+    }
+    let r = call(mut vm, method, iter, [sent], if how == 1 { "iterator.throw" } else { "iterator.return" })?
+    if waits { when_settled(mut vm, r)? } else { r }
+}
+pub fn delegate_done(mut vm: web_js.Vm, it: web_js.Value, r: web_js.Value) -> bool needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if !web_js.is_js_object_like(r) { fail type_error(mut vm, "Iterator result ${vm.display(r)} is not an object") }
+    let done = truthy(vm, get(mut vm, r, "done")?)
+    let v = get(mut vm, r, "value")?
+    set_field(mut vm, it, "\0value", v)
+    done
+}

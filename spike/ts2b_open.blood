@@ -1,0 +1,17 @@
+namespace web_js
+
+// Added by ts2blood. Opens helpers this package keeps private.
+
+pub fn open_binary(mut vm: Vm, op: Op, l: Value, r: Value) -> Value needs { HostBridge } fails { ExecError } {
+    eval_binary_op_vm(mut vm, op, l, r)?
+}
+
+pub fn open_get_index(mut vm: Vm, obj: Value, key: Value) -> Value needs { HostBridge } fails { ExecError } {
+    get_index(mut vm, obj, key)?
+}
+
+pub fn open_new_function(mut vm: Vm, id: u32, name: str, arity: u32, env: EnvId, is_constructor: bool) -> Value {
+    let fid = vm.heap.alloc_native_fn_meta_typed(.Host(id), name, arity, is_constructor)
+    vm.heap.functions[fid.raw.to_u64()].env = .Some(env)
+    .Function(fid)
+}

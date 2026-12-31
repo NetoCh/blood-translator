@@ -1,0 +1,57 @@
+namespace js
+
+// Telling the engine what translated functions still need, and when it may free the rest.
+
+@derive(Copy)
+pub struct Base {
+    pub values: u64
+    pub scopes: u64
+    pub allowed: bool
+}
+
+pub fn base(vm: web_js.Vm) -> Base { Base { values: vm.kept.values.len(), scopes: vm.kept.scopes.len(), allowed: vm.kept.allowed } }
+pub fn mark(mut vm: web_js.Vm, base: Base) {
+    vm.kept.values.truncate(base.values)
+    vm.kept.scopes.truncate(base.scopes)
+}
+pub fn hold(mut vm: web_js.Vm, v: web_js.Value) {
+    if v is .Number(_) || v is .Undefined || v is .Bool(_) || v is .Null || v is .Uninitialized { return }
+    vm.kept.values.push(v)
+}
+pub fn hold_scope(mut vm: web_js.Vm, env: web_js.EnvId) { vm.kept.scopes.push(env) }
+pub fn hold_list(mut vm: web_js.Vm, list: Vec<web_js.Value>) { for v in list { hold(mut vm, v) } }
+pub fn hold_result(mut vm: web_js.Vm, r: Result<(), web_js.ExecError>) { if r is .Err(.JsThrow(v)) { hold(mut vm, v) } }
+
+/// Built-in functions keep half-made results where the engine's collector can't see them, so memory may
+/// only be freed while translated functions call each other directly.
+priv fn is_translated(vm: web_js.Vm, f: web_js.Value) -> bool {
+    let .Function(fid) = f else { return false }
+    vm.heap.functions[fid.raw.to_u64()].native is .Some(.Host(id)) && id < web_js.GO_ON
+}
+
+pub fn due(vm: web_js.Vm) -> bool { vm.kept.allowed && (vm.heap.allocs_since_gc >= vm.heap.next_full_gc_allocs || vm.heap.allocs_since_gc >= vm.kept.stress) }
+@cold
+pub fn collect(mut vm: web_js.Vm) needs { web_js.HostBridge } { web_js.open_collect(mut vm) }
+
+/// Around every translated function. `here` is how far down the stack the call is.
+pub fn arrive(mut vm: web_js.Vm, here: u64) -> Base fails { web_js.ExecError } {
+    let direct = vm.kept.direct
+    vm.kept.direct = false
+    if here < vm.kept.floor { fail web_js.ExecError.JsThrow(web_js.new_js_error(mut vm.heap, "RangeError", "Maximum call stack size exceeded")) }
+    let before = base(vm)
+    vm.kept.allowed = direct
+    vm.kept.depth += 1
+    before
+}
+pub fn depart(mut vm: web_js.Vm, before: Base) {
+    mark(mut vm, before)
+    vm.kept.allowed = before.allowed
+    vm.kept.direct = false
+    vm.kept.depth -= 1
+}
+pub fn result(move r: Result<web_js.Value, web_js.ExecError>) -> web_js.Value fails { web_js.ExecError } {
+    match move r {
+        .Ok(v) => v
+        .Err(e) => fail e
+    }
+}

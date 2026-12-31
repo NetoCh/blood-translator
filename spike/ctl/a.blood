@@ -1,0 +1,16 @@
+namespace a
+pub struct Bad { n: u64 }
+priv fn f(n: u64) -> u64 fails { Bad } { if n == 3 { fail Bad { n } } else { n } }
+// return and continue leaving a try block
+pub fn direct(n: u64) -> u64 {
+    let total: u64 = 0
+    for i in 0..n {
+        try {
+            if i == 1 { continue }
+            if i == 5 { return 1000 + total }
+            total += f(i)?
+        } catch { Bad { n } => { total += 100 * n } }
+    }
+    total
+}
+pub fn main() -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("direct ${direct(9)} ${direct(4)}"); 0 }

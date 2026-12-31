@@ -1,0 +1,6 @@
+Package {
+    name: "fast"
+    version: "0.1.0"
+    entry: "fast.main"
+    caps: [.Env, .Stdio]
+}

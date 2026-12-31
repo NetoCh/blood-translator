@@ -1,0 +1,190 @@
+namespace js
+
+// Objects, arrays, properties and iteration.
+
+pub fn get(mut vm: web_js.Vm, obj: web_js.Value, key: str) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if web_js.open_quick_get(vm, obj, key) is .Some(v) { return v }
+    web_js.get_member(mut vm, obj, key)?
+}
+pub fn get_at(mut vm: web_js.Vm, obj: web_js.Value, key: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if web_js.open_quick_get_at(vm, obj, key) is .Some(v) { return v }
+    if is_nullish(obj) {
+        let k = if key is .Symbol(_) { "Symbol()" } else { vm.display(key) }
+        fail type_error(mut vm, "Cannot read properties of ${vm.display(obj)} (reading '$k')")
+    }
+    web_js.open_get_index(mut vm, obj, key)?
+}
+pub fn set(mut vm: web_js.Vm, obj: web_js.Value, key: str, v: web_js.Value) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if web_js.open_quick_set(mut vm, obj, key, v) { return }
+    if is_nullish(obj) { fail type_error(mut vm, "Cannot set properties of ${vm.display(obj)} (setting '$key')") }
+    if !web_js.set_member(mut vm, obj, key, v)? { fail refused_write(mut vm, obj, key) }
+}
+pub fn set_at(mut vm: web_js.Vm, obj: web_js.Value, key: web_js.Value, v: web_js.Value) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if web_js.open_quick_set_at(mut vm, obj, key, v) { return }
+    if is_nullish(obj) { fail type_error(mut vm, "Cannot set properties of ${vm.display(obj)} (setting '${vm.display(key)}')") }
+    if !web_js.open_set_index(mut vm, obj, key, v)? { fail refused_write(mut vm, obj, vm.display(key)) }
+}
+priv fn refused_write(mut vm: web_js.Vm, obj: web_js.Value, key: str) -> web_js.ExecError {
+    let kind = web_js.open_type_of(vm, obj)
+    if obj is .Object(oid) {
+        if vm.heap.get_prop_meta(oid, key) is .Some(m) && m.is_accessor { return type_error(mut vm, "Cannot set property $key of #<Object> which has only a getter") }
+        // A read-only property further up also forbids the write.
+        if !vm.heap.has_prop(oid, key) && !web_js.open_is_locked_above(vm, oid, key) { return type_error(mut vm, "Cannot add property $key, object is not extensible") }
+    }
+    type_error(mut vm, if web_js.is_js_object_like(obj) {
+        "Cannot assign to read only property '$key' of object '${if obj is .Array(_) { "[object Array]" } else if is_module(vm, obj) { "[object Module]" } else { "#<Object>" }}'"
+    } else {
+        "Cannot create property '$key' on $kind '${vm.display(obj)}'"
+    })
+}
+priv fn is_module(vm: web_js.Vm, v: web_js.Value) -> bool { if v is .Proxy(p) { web_js.open_is_namespace(vm, p) } else { false } }
+pub fn delete(mut vm: web_js.Vm, obj: web_js.Value, key: web_js.Value) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if is_nullish(obj) { fail type_error(mut vm, "Cannot convert undefined or null to object") }
+    let k = web_js.to_prop_key_vm(mut vm, key)?
+    if !web_js.open_delete(mut vm, obj, k)? { fail type_error(mut vm, "Cannot delete property '$k' of ${if obj is .Array(_) { "[object Array]" } else { "#<Object>" }}") }
+}
+
+pub fn object(mut vm: web_js.Vm) -> web_js.Value { .Object(vm.heap.alloc_object_with_proto(.Some(vm.object_proto))) }
+pub fn array(mut vm: web_js.Vm, items: Vec<web_js.Value>) -> web_js.Value { .Array(vm.heap.alloc_array_with(items.clone())) }
+
+/// Adds a property to an object literal, whatever its prototype holds.
+pub fn define(mut vm: web_js.Vm, obj: web_js.Value, key: str, v: web_js.Value) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if web_js.open_quick_define(mut vm, obj, key, v) { return }
+    let k = text(mut vm, key)
+    web_js.open_create_property(mut vm, obj, k, v)?
+}
+pub fn define_at(mut vm: web_js.Vm, obj: web_js.Value, key: web_js.Value, v: web_js.Value, names_function: bool) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if names_function { name_function(mut vm, v, key, "") }
+    web_js.open_create_property(mut vm, obj, key, v)?
+}
+pub fn set_literal_proto(mut vm: web_js.Vm, obj: web_js.Value, proto: web_js.Value) {
+    let .Object(oid) = obj else { return }
+    match proto {
+        .Object(p) => vm.heap.set_proto(oid, .Some(p))
+        .Null => vm.heap.set_proto(oid, .None)
+        _ => {}
+    }
+}
+
+/// `{ ...source }`. Follows the specification for every kind of object.
+pub fn spread_object(mut vm: web_js.Vm, target: web_js.Value, source: web_js.Value) -> () needs { web_js.HostBridge } fails { web_js.ExecError } { copy_properties(mut vm, target, source, [])? }
+priv fn copy_properties(mut vm: web_js.Vm, target: web_js.Value, source: web_js.Value, except: Vec<web_js.Value>) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if is_nullish(source) || source is .Number(_) || source is .Bool(_) || source is .Symbol(_) || source is .BigInt(_) { return }
+    let boxed = to_object(mut vm, source)?
+    let .Array(keys) = web_js.open_own_keys(mut vm, boxed)? else { return }
+    for i in 0..vm.heap.array_len(keys) {
+        let key = vm.heap.array_get(keys, i)
+        let skip = false
+        for x in except { if x.strict_eq(key, vm.heap) || vm.display(x) == vm.display(key) && !(x is .Symbol(_)) && !(key is .Symbol(_)) { skip = true } }
+        if skip { continue }
+        let desc = web_js.open_own_descriptor(mut vm, boxed, key)?
+        if desc is .Undefined { continue }
+        if !truthy(vm, get(mut vm, desc, "enumerable")?) { continue }
+        let v = get_at(mut vm, boxed, key)?
+        web_js.open_create_property(mut vm, target, key, v)?
+    }
+}
+priv fn to_object(mut vm: web_js.Vm, v: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if web_js.is_js_object_like(v) { return v }
+    let ctor = get(mut vm, .Object(vm.global_obj), "Object")?
+    web_js.invoke_value(mut vm, ctor, .Undefined, [v])?
+}
+pub fn object_rest(mut vm: web_js.Vm, source: web_js.Value, taken: Vec<web_js.Value>) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let out = object(mut vm)
+    copy_properties(mut vm, out, source, taken)?
+    out
+}
+pub fn require_object(mut vm: web_js.Vm, v: web_js.Value) -> () fails { web_js.ExecError } {
+    if is_nullish(v) { fail type_error(mut vm, "Cannot destructure '${vm.display(v)}' as it is ${vm.display(v)}.") }
+}
+
+// Iteration. The engine's iterator record keeps the iterator, its `next` and whether it is done.
+
+pub fn iterate(mut vm: web_js.Vm, v: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if is_nullish(v) { fail type_error(mut vm, "${vm.display(v)} is not iterable") }
+    web_js.open_iterate(mut vm, v)?
+}
+/// Moves on. False when there is nothing more; otherwise `current` is the new value.
+pub fn step(mut vm: web_js.Vm, it: web_js.Value) -> bool needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let .Object(w) = it else { return false }
+    if truthy(vm, vm.heap.get_prop(w, "\0done")) { return false }
+    let next = vm.heap.get_prop(w, "\0next")
+    let iter = vm.heap.get_prop(w, "\0iter")
+    // An iterator that throws or ends must not be closed.
+    vm.heap.set_prop(w, "\0done", .Bool(true))
+    match web_js.open_iter_next(mut vm, next, iter)? {
+        .Some(v) => {
+            vm.heap.set_prop(w, "\0done", .Bool(false))
+            vm.heap.set_prop(w, "\0value", v)
+            true
+        }
+        .None => false
+    }
+}
+pub fn current(vm: web_js.Vm, it: web_js.Value) -> web_js.Value { if it is .Object(w) { vm.heap.get_prop(w, "\0value") } else { .Undefined } }
+pub fn take(mut vm: web_js.Vm, it: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } { if step(mut vm, it)? { current(vm, it) } else { .Undefined } }
+pub fn skip(mut vm: web_js.Vm, it: web_js.Value) -> () needs { web_js.HostBridge } fails { web_js.ExecError } { let _ = step(mut vm, it)? }
+pub fn take_rest(mut vm: web_js.Vm, it: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let items: Vec<web_js.Value> = []
+    while step(mut vm, it)? { items.push(current(vm, it)) }
+    array(mut vm, items)
+}
+/// Closes an iterator that isn't finished. If `result` holds a failure, that failure wins over one from closing.
+pub fn close_iterator(mut vm: web_js.Vm, it: web_js.Value, result: Result<(), web_js.ExecError>) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    web_js.open_iter_close(mut vm, it, result.is_err())?
+}
+
+pub fn keys_of(mut vm: web_js.Vm, v: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let w = vm.heap.alloc_object_with_proto(.None)
+    let keys: web_js.Value = if is_nullish(v) {
+        array(mut vm, [])
+    } else {
+        let boxed = to_object(mut vm, v)?
+        web_js.open_enum_keys(mut vm, boxed)
+    }
+    vm.heap.set_prop(w, "\0keys", keys)
+    vm.heap.set_prop(w, "\0at", .Number(0.0))
+    .Object(w)
+}
+/// The next name of a for-in loop, passing over properties deleted meanwhile.
+pub fn next_key(mut vm: web_js.Vm, keys: web_js.Value, obj: web_js.Value) -> bool needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let .Object(w) = keys else { return false }
+    let .Array(list) = vm.heap.get_prop(w, "\0keys") else { return false }
+    while vm.heap.get_prop(w, "\0at") is .Number(at) {
+        let i = at.to_u64()
+        if i >= vm.heap.array_len(list) { return false }
+        vm.heap.set_prop(w, "\0at", .Number(at + 1.0))
+        let key = vm.heap.array_get(list, i)
+        if web_js.open_enum_key_alive(mut vm, obj, key) {
+            vm.heap.set_prop(w, "\0value", key)
+            return true
+        }
+    }
+    false
+}
+
+/// The strings object of a tagged template: one per place in the source, frozen.
+pub fn template_object(mut vm: web_js.Vm, id: u64, cooked: Vec<str>, raws: Vec<str>) -> web_js.Value needs { web_js.HostBridge } {
+    let slot = "\0template:$id"
+    if vm.heap.get_own_prop(vm.global_obj, slot) is .Some(v) { return v }
+    let a: Vec<web_js.Value> = []
+    let b: Vec<web_js.Value> = []
+    for s in cooked { a.push(.Str(vm.heap.alloc_str(s))) }
+    for s in raws { b.push(.Str(vm.heap.alloc_str(s))) }
+    let strings = array(mut vm, a)
+    let raw = array(mut vm, b)
+    let made: Result<(), web_js.ExecError> = try {
+        let object_ctor = get(mut vm, .Object(vm.global_obj), "Object")?
+        let freeze = get(mut vm, object_ctor, "freeze")?
+        let define_property = get(mut vm, object_ctor, "defineProperty")?
+        let _ = web_js.invoke_value(mut vm, freeze, object_ctor, [raw])?
+        let desc = object(mut vm)
+        define(mut vm, desc, "value", raw)?
+        let key = text(mut vm, "raw")
+        let _ = web_js.invoke_value(mut vm, define_property, object_ctor, [strings, key, desc])?
+        let _ = web_js.invoke_value(mut vm, freeze, object_ctor, [strings])?
+    }
+    let _ = made.is_ok()
+    vm.heap.set_prop(vm.global_obj, slot, strings)
+    strings
+}

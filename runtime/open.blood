@@ -1,0 +1,378 @@
+namespace web_js
+
+// Added by ts2blood to a copy of blood-js's engine. It only opens helpers the engine keeps private.
+
+pub fn open_binary(mut vm: Vm, op: Op, l: Value, r: Value) -> Value needs { HostBridge } fails { ExecError } { eval_binary_op_vm(mut vm, op, l, r)? }
+pub fn open_unary(mut vm: Vm, op: Op, v: Value) -> Value needs { HostBridge } fails { ExecError } { eval_unary_op_vm(mut vm, op, v)? }
+pub fn open_to_numeric(mut vm: Vm, v: Value) -> Value needs { HostBridge } fails { ExecError } { to_numeric_vm(mut vm, v)? }
+pub fn open_step(mut heap: Heap, v: Value, up: bool) -> Value { numeric_step_vm(mut heap, v, up) }
+pub fn open_loose_eq(mut vm: Vm, l: Value, r: Value) -> bool needs { HostBridge } fails { ExecError } { loose_eq_vm(mut vm, l, r)? }
+pub fn open_in(mut vm: Vm, key: Value, target: Value) -> bool needs { HostBridge } fails { ExecError } { eval_in_op(mut vm, key, target)? }
+pub fn open_instance_of(mut vm: Vm, v: Value, target: Value) -> bool needs { HostBridge } fails { ExecError } { eval_instanceof_vm(mut vm, v, target)? }
+pub fn open_type_of(vm: Vm, v: Value) -> str { typeof_value_str(vm, v) }
+pub fn open_get_index(mut vm: Vm, obj: Value, key: Value) -> Value needs { HostBridge } fails { ExecError } { get_index(mut vm, obj, key)? }
+pub fn open_set_index(mut vm: Vm, obj: Value, key: Value, val: Value) -> bool needs { HostBridge } fails { ExecError } { set_index(mut vm, obj, key, val)? }
+pub fn open_delete(mut vm: Vm, obj: Value, key: str) -> bool needs { HostBridge } fails { ExecError } { delete_prop_vm(mut vm, obj, key)? }
+pub fn open_create_property(mut vm: Vm, obj: Value, key: Value, val: Value) -> () needs { HostBridge } fails { ExecError } { create_data_property_or_throw(mut vm, obj, key, val)? }
+pub fn open_iterate(mut vm: Vm, v: Value) -> Value needs { HostBridge } fails { ExecError } { op_get_iterator(mut vm, v)? }
+pub fn open_iter_next(mut vm: Vm, next: Value, iter: Value) -> Option<Value> needs { HostBridge } fails { ExecError } { iter_next_step_value(mut vm, next, iter)? }
+pub fn open_iter_close(mut vm: Vm, it: Value, on_throw: bool) -> () needs { HostBridge } fails { ExecError } { op_iter_close(mut vm, it, on_throw, false)? }
+pub fn open_enum_keys(mut vm: Vm, v: Value) -> Value needs { HostBridge } { eval_enum_keys(mut vm, v) }
+pub fn open_enum_key_alive(mut vm: Vm, src: Value, key: Value) -> bool needs { HostBridge } { op_enum_key_alive(mut vm, src, key).is_truthy(vm.heap) }
+pub fn open_bigint(mut heap: Heap, digits: str) -> Option<BigIntId> { bigint_parse_str(mut heap, digits) }
+pub fn open_own_keys(mut vm: Vm, v: Value) -> Value needs { HostBridge } fails { ExecError } { own_keys_of_value(mut vm, v)? }
+pub fn open_own_descriptor(mut vm: Vm, v: Value, key: Value) -> Value needs { HostBridge } fails { ExecError } { object_get_own_prop_descriptor(mut vm, v, key)? }
+pub fn open_new_instance(mut vm: Vm, proto: Value) -> Value { .Object(alloc_constructed_obj_with_proto(mut vm, proto)) }
+/// `arguments.callee` in strict code: an error for whoever reads or writes it.
+pub fn open_strict_callee(mut vm: Vm, o: ObjId) {
+    let f: Value = .Function(vm.throw_type_error_fn)
+    heap_define_accessor(mut vm.heap, o, "callee", .Getter, f, false)
+    vm.heap.set_prop_meta(o, "callee", PropMeta { getter: .Some(f), setter: .Some(f), writable: false, enumerable: false, configurable: false, is_accessor: true })
+}
+
+pub fn open_new_function(mut vm: Vm, id: u32, name: str, arity: u32, env: EnvId, is_constructor: bool) -> FnId {
+    let fid = vm.heap.alloc_native_fn_meta_typed(.Host(id), name, arity, is_constructor)
+    vm.heap.functions[fid.raw.to_u64()].env = .Some(env)
+    fid
+}
+
+pub fn open_setup_class(mut vm: Vm, ctor: Value, parent: Value) -> () needs { HostBridge } fails { ExecError } { let _ = op_setup_class(mut vm, ctor, parent)? }
+pub fn open_prototype_of(mut vm: Vm, v: Value) -> Value needs { HostBridge } fails { ExecError } { get_prototype_of_value_vm(mut vm, v)? }
+pub fn open_construct(mut vm: Vm, f: Value, args: Vec<Value>, target: Value) -> Value needs { HostBridge } fails { ExecError } { construct_value_with_new_target(mut vm, f, args, target)? }
+pub fn open_native_super(mut vm: Vm, ctor: FnId, target: Value, made: Value) -> () needs { HostBridge } fails { ExecError } { apply_derived_native_super_proto(mut vm, ctor, target, made)? }
+pub fn open_get_for(mut vm: Vm, base: Value, key: str, receiver: Value) -> Value needs { HostBridge } fails { ExecError } { get_member_with_receiver(mut vm, base, key, receiver)? }
+pub fn open_set_for(mut vm: Vm, base: Value, key: str, v: Value, receiver: Value) -> bool needs { HostBridge } fails { ExecError } { set_member_with_receiver(mut vm, base, key, v, receiver)? }
+pub fn open_array_props(mut vm: Vm, a: ArrId) -> ObjId { array_ensure_extra_props(mut vm.heap, a) }
+pub fn open_weak_get(vm: Vm, map: WeakMapId, key: Value) -> Option<Value> {
+    let i = map.raw.to_u64()
+    if weak_map_find_entry(vm, i, key) is .Some(at) { .Some(vm.heap.weak_maps[i].entries[at].value) } else { .None }
+}
+pub fn open_weak_set(mut vm: Vm, map: WeakMapId, key: Value, v: Value) -> () fails { ExecError } { weak_map_set_entry(mut vm, map, key, v)? }
+pub fn open_proxy_target(vm: Vm, p: ProxyId) -> Value { let i = p.raw.to_u64()
+    if i < vm.heap.proxies.len() && vm.heap.proxies[i].alive { vm.heap.proxies[i].target } else { .Null } }
+
+// Generators and async functions of translated programs. They use the engine's generator records and
+// job queue; only the step that runs code differs. `stack[0]` is the function, `stack[1]` an async
+// function's promise, and the rest the variables it keeps while it waits. `pc` is the block to go on with.
+
+pub const TRANSLATED: u32 = 0xFFFF_FFFFu32
+pub const GO_ON: u32 = 536870912
+pub const STOPPED_YIELD: u8 = 10
+pub const STOPPED_AWAIT: u8 = 11
+pub const FINISHED: u8 = 12
+
+priv fn go_on_translated(mut vm: Vm, gid: GeneratorId, sent: Value, is_throw: bool, is_return: bool) -> Value needs { HostBridge } fails { ExecError } {
+    let i = gid.raw.to_u64()
+    let .Function(fid) = vm.heap.generators[i].stack[0] else { return .Undefined }
+    let .Some(.Host(id)) = vm.heap.functions[fid.raw.to_u64()].native else { return .Undefined }
+    let mode = if is_throw { 1.0 } else if is_return { 2.0 } else { 0.0 }
+    HostBridge.call_host_native(mut vm, fid, id + GO_ON, .Generator(gid), [sent], false, .Number(mode))?
+}
+priv fn open_generator_step(mut vm: Vm, gid: GeneratorId, sent: Value, is_throw: bool, is_return: bool) -> (Value, bool) needs { HostBridge } fails { ExecError } {
+    let i = gid.raw.to_u64()
+    vm.heap.generators[i].state = .Executing
+    let r = try go_on_translated(mut vm, gid, sent, is_throw, is_return)
+    let more = r.is_ok() && vm.heap.generators[i].await_mode == STOPPED_YIELD
+    vm.heap.generators[i].state = if more { .SuspendedYield } else { .Completed }
+    match move r {
+        .Ok(v) => (v, !more)
+        .Err(e) => fail e
+    }
+}
+priv fn open_async_generator_step(mut vm: Vm, gid: GeneratorId, sent: Value, is_throw: bool, is_return: bool) -> () needs { HostBridge } fails { ExecError } {
+    let i = gid.raw.to_u64()
+    vm.heap.generators[i].state = .Executing
+    let r = try go_on_translated(mut vm, gid, sent, is_throw, is_return)
+    match move r {
+        .Ok(v) => {
+            let how = vm.heap.generators[i].await_mode
+            if how == STOPPED_AWAIT {
+                async_gen_await_value(mut vm, gid, v, 0u8)?
+            } else {
+                vm.heap.generators[i].state = if how == STOPPED_YIELD { .SuspendedYield } else { .Completed }
+                async_gen_resolve(mut vm, gid, v, how != STOPPED_YIELD)?
+            }
+        }
+        .Err(.JsThrow(e)) => {
+            vm.heap.generators[i].state = .Completed
+            async_gen_reject(mut vm, gid, e)?
+        }
+        .Err(.VmError(e)) => fail ExecError.VmError(e)
+    }
+}
+pub fn open_async_step(mut vm: Vm, gid: GeneratorId, sent: Value, is_throw: bool) -> () needs { HostBridge } fails { ExecError } {
+    let r = try go_on_translated(mut vm, gid, sent, is_throw, false)
+    open_async_outcome(mut vm, gid, move r)?
+}
+/// Goes on after an async function stopped, finished or failed.
+pub fn open_async_outcome(mut vm: Vm, gid: GeneratorId, move r: Result<Value, ExecError>) -> () needs { HostBridge } fails { ExecError } {
+    let i = gid.raw.to_u64()
+    let .Promise(own) = vm.heap.generators[i].stack[1] else { return }
+    match move r {
+        .Ok(v) => {
+            if vm.heap.generators[i].await_mode != STOPPED_AWAIT {
+                vm.heap.generators[i].state = .Completed
+                return resolve_promise_vm(mut vm, own, v)?
+            }
+            let waits = try promise_resolve_intrinsic_vm(mut vm, v)
+            match move waits {
+                .Ok(p) => {
+                    vm.heap.generators[i].await_mode = 3u8
+                    vm.heap.generators[i].state = .Executing
+                    let reaction = PromiseReaction { resume: .Gen(gid) }
+                    let k = p.raw.to_u64()
+                    match vm.heap.promises[k].state {
+                        .Pending => vm.heap.promise_add_reaction(p, reaction)
+                        .Fulfilled => enqueue_reaction(mut vm, reaction, false, vm.heap.promises[k].value)
+                        .Rejected => { open_heard(mut vm, k); enqueue_reaction(mut vm, reaction, true, vm.heap.promises[k].value) }
+                    }
+                }
+                .Err(.JsThrow(e)) => open_async_step(mut vm, gid, e, true)?
+                .Err(.VmError(e)) => fail ExecError.VmError(e)
+            }
+        }
+        .Err(.JsThrow(e)) => {
+            vm.heap.generators[i].state = .Completed
+            reject_promise(mut vm, own, e)
+        }
+        .Err(.VmError(e)) => fail ExecError.VmError(e)
+    }
+}
+pub fn open_promise_resolve(mut vm: Vm, v: Value) -> PromiseId needs { HostBridge } fails { ExecError } { promise_resolve_intrinsic_vm(mut vm, v)? }
+pub fn open_iter_result(mut vm: Vm, v: Value, done: bool) -> Value { new_iter_result(mut vm.heap, v, done) }
+
+/// What translated functions still need, so that it isn't freed.
+pub struct Kept {
+    pub values: Vec<Value> = []
+    pub scopes: Vec<EnvId> = []
+    /// The next call comes straight from translated code, with everything it needs listed.
+    pub direct: bool = false
+    /// Only such calls led here, so memory may be freed.
+    pub allowed: bool = false
+    /// Promises that failed while nothing was waiting for them.
+    pub rejected: Vec<PromiseId> = []
+    pub modules: Vec<Module> = []
+    /// The rules of the computer's time zone, and the order of words, once something needed them.
+    pub zone: Option<TzZoneParsed> = .None
+    pub order: Option<Order> = .None
+    /// The engine is between promise jobs.
+    pub idle: bool = false
+    pub depth: u32 = 0
+    /// The lowest place on the stack where a call may still start.
+    pub floor: u64 = 0
+    /// For tests: free memory after this many new objects, to show anything that is freed too early.
+    pub stress: u64 = std.u64.MAX
+}
+pub fn open_collect(mut vm: Vm) needs { HostBridge } {
+    let roots: Vec<Value> = []
+    HostBridge.host_collect_gc_roots(vm, mut roots)
+    for v in vm.kept.values { roots.push(v) }
+    for p in vm.kept.rejected { roots.push(.Promise(p)) }
+    for m in vm.kept.modules { roots.push(m.gave) }
+    let scopes: Vec<EnvId> = []
+    for e in vm.kept.scopes { scopes.push(e) }
+    let _ = vm.collect_garbage_with_extra(roots, scopes)
+}
+
+/// The id the program answers with the computer's clock, in milliseconds since 1970.
+pub const WALL: u32 = 1073741900
+/// These two need the program itself, because they run its files.
+pub const EVALUATE: u32 = 1073741901
+pub const NAMESPACE: u32 = 1073741902
+/// Sets the engine's own clock from the computer's, before the engine reads it.
+priv fn open_clock(mut vm: Vm) -> () needs { HostBridge } fails { ExecError } {
+    if HostBridge.call_host_native(mut vm, FnId { raw: 0 }, WALL, .Undefined, [], false, .Undefined)? is .Number(ms) {
+        vm.epoch_ms = ms - vm.now_ms.to_f64() - vm.instructions.to_f64() * 0.001 + 0.0005
+    }
+}
+
+priv fn open_unheard(mut vm: Vm, pid: PromiseId) {
+    let i = pid.raw.to_u64()
+    if vm.heap.promises[i].reaction0.is_none() && vm.heap.promises[i].reactions.is_empty() { vm.kept.rejected.push(pid) }
+}
+priv fn open_heard(mut vm: Vm, index: u64) {
+    if vm.kept.rejected.is_empty() { return }
+    let left: Vec<PromiseId> = []
+    for p in vm.kept.rejected { if p.raw.to_u64() != index { left.push(p) } }
+    vm.kept.rejected = move left
+}
+
+/// A translated file.
+pub struct Module {
+    /// Its main function. The one after it makes its variables; `linked` until that has run.
+    pub main: u32
+    pub linked: bool
+    /// The files that have to run first, and this one.
+    pub order: Vec<u32>
+    /// For CommonJS: the names other files can import.
+    pub offers: Option<Vec<str>>
+    pub exports: Map<str, (u32, str)> = Map.new()
+    pub started: bool = false
+    /// What running it gave: a promise when the file waits, or the error it failed with.
+    pub gave: Value = .Undefined
+    pub failed: bool = false
+}
+priv fn open_export(vm: Vm, id: u32, name: str) -> Option<ResolvedExport> {
+    if id.to_u64() >= vm.kept.modules.len() { return .None }
+    let .Ok((module, local)) = try vm.kept.modules[id.to_u64()].exports.get(name) else { return .None }
+    if local == "" { .Some(.Namespace(module)) } else { .Some(.Binding { mod_id: module, local_name: local.clone() }) }
+}
+/// The engine's own record of a translated file, for its namespace object.
+pub fn open_module_record(mut vm: Vm, id: u32) {
+    let ns_oid = vm.heap.alloc_object_with_proto(.None)
+    vm.module_records.push(ModuleRecord { id, specifier: "", cache_key: "", status: .Evaluated, ns_oid, has_ns_oid: true, has_exported_names: true })
+}
+pub fn open_module_env(mut vm: Vm, id: u32, env: EnvId) {
+    vm.module_records[id.to_u64()].mod_env = env
+    vm.module_records[id.to_u64()].has_env = true
+}
+pub fn open_module_names(mut vm: Vm, id: u32, move names: Vec<str>) { vm.module_records[id.to_u64()].exported_names_sorted = move names }
+pub fn open_env_of(vm: Vm, id: u32) -> EnvId { vm.module_records[id.to_u64()].mod_env }
+pub fn open_namespace(mut vm: Vm, id: u32) -> Value { .Proxy(get_module_namespace_proxy(mut vm, id, false)) }
+pub fn open_meta(vm: Vm, id: u32) -> Option<ObjId> { vm.module_records[id.to_u64()].import_meta_oid }
+pub fn open_set_meta(mut vm: Vm, id: u32, meta: ObjId) { vm.module_records[id.to_u64()].import_meta_oid = .Some(meta) }
+pub fn open_is_namespace(vm: Vm, p: ProxyId) -> bool { vm.heap.proxies[p.raw.to_u64()].is_module_ns }
+
+// Short ways for the ordinary cases. Each gives up (`.None` or `false`) at anything unusual, and the
+// caller then takes the engine's full path.
+
+priv fn open_is_plain_link(vm: Vm, i: u64) -> bool {
+    vm.heap.objects[i].proto_proxy.is_none() && vm.heap.objects[i].proto_arr.is_none() && vm.heap.objects[i].proto_val.is_none()
+}
+priv fn open_starts_with_digit(key: str) -> bool { key.len() > 0 && key.byte(0) >= '0' && key.byte(0) <= '9' }
+
+pub fn open_quick_get(vm: Vm, obj: Value, key: str) -> Option<Value> {
+    let cur: ObjId = match obj {
+        .Object(id) => {
+            if id == vm.global_obj || vm.heap.objects[id.raw.to_u64()].is_exotic { return .None }
+            id
+        }
+        .Array(aid) => {
+            if key == "length" { return .Some(.Number(vm.heap.array_len(aid).to_f64())) }
+            let i = aid.raw.to_u64()
+            if vm.heap.arrays[i].extra_props.is_some() || vm.heap.arrays[i].proto_is_null || vm.heap.arrays[i].proto_proxy.is_some()
+                || vm.heap.arrays[i].proto_val.is_some() || vm.heap.arrays[i].custom_proto.is_some() || open_starts_with_digit(key) { return .None }
+            vm.array_proto
+        }
+        .Str(_) => {
+            if key == "length" || open_starts_with_digit(key) { return .None }
+            vm.string_proto
+        }
+        _ => return .None
+    }
+    let .Some(atom) = vm.heap.lookup_atom(key) else { return .None }
+    for _ in 0..64 {
+        let i = cur.raw.to_u64()
+        if vm.heap.get_own_prop_atom(cur, atom) is .Some(v) {
+            // Getters are kept apart from ordinary flags.
+            if (vm.heap.objects[i].obj_flags & OBJ_FLAG_HAS_PROP_META) != 0u16 && vm.heap.get_prop_meta(cur, key) is .Some(m) && m.is_accessor { return .None }
+            return .Some(v)
+        }
+        if !open_is_plain_link(vm, i) { return .None }
+        let .Some(next) = vm.heap.objects[i].proto else { return .None }
+        cur = next
+    }
+    .None
+}
+pub fn open_quick_set(mut vm: Vm, obj: Value, key: str, val: Value) -> bool {
+    let .Object(id) = obj else { return false }
+    let i = id.raw.to_u64()
+    if id == vm.global_obj || id == vm.array_proto || id == vm.object_proto || vm.heap.objects[i].is_exotic { return false }
+    let .Some(atom) = vm.heap.lookup_atom(key) else { return false }
+    if vm.heap.get_own_prop_atom(id, atom).is_some() {
+        if vm.heap.objects[i].has_meta { return false }
+    } else {
+        if !vm.heap.objects[i].extensible { return false }
+        // Something further up may forbid or catch the write.
+        let at = i
+        let steps: u32 = 0
+        while true {
+            if !open_is_plain_link(vm, at) || steps > 64 { return false }
+            let .Some(next) = vm.heap.objects[at].proto else { break }
+            if vm.heap.get_own_prop_atom(next, atom).is_some() { return false }
+            at = next.raw.to_u64()
+            steps += 1
+        }
+    }
+    let _ = vm.heap.set_prop_atom_with_slot(id, atom, val)
+    true
+}
+/// Gives a plain object a property it doesn't have yet.
+pub fn open_quick_define(mut vm: Vm, obj: Value, key: str, val: Value) -> bool {
+    let .Object(id) = obj else { return false }
+    let i = id.raw.to_u64()
+    if vm.heap.objects[i].is_exotic || vm.heap.objects[i].has_meta || !vm.heap.objects[i].extensible || open_starts_with_digit(key) || vm.heap.has_prop(id, key) { return false }
+    vm.heap.set_prop(id, key, val)
+    true
+}
+/// Joins two texts, or a text and a number, without copying them.
+pub fn open_join(mut vm: Vm, l: Value, r: Value) -> Option<Value> {
+    if !(l is .Str(_)) && !(r is .Str(_)) { return .None }
+    let .Some(a) = open_piece(mut vm, l) else { return .None }
+    let .Some(b) = open_piece(mut vm, r) else { return .None }
+    let .Some(s) = vm.heap.concat_strs(a, b) else { return .None }
+    .Some(.Str(s))
+}
+priv fn open_piece(mut vm: Vm, v: Value) -> Option<StrId> {
+    match v {
+        .Str(s) => .Some(s)
+        .Number(n) => .Some(vm.heap.alloc_str(format_js_number(n)))
+        _ => .None
+    }
+}
+
+/// Where `obj[key]` is stored, when `obj` is an ordinary array that holds a value there.
+@inline(always)
+priv fn open_element(vm: Vm, obj: Value, key: Value) -> Option<(u64, u64)> {
+    let .Array(aid) = obj else { return .None }
+    let .Number(n) = key else { return .None }
+    if !(n >= 0.0 && n < 4294967295.0) { return .None }
+    let at = n.to_u64()
+    let i = aid.raw.to_u64()
+    if at.to_f64() != n || vm.heap.arrays[i].extra_props.is_some() || at >= vm.heap.arrays[i].items.len() || vm.heap.arrays[i].items[at].is_uninit() { return .None }
+    .Some((i, at))
+}
+pub fn open_quick_get_at(vm: Vm, obj: Value, key: Value) -> Option<Value> {
+    let .Some((i, at)) = open_element(vm, obj, key) else { return .None }
+    .Some(vm.heap.arrays[i].items[at].to_value())
+}
+pub fn open_quick_set_at(mut vm: Vm, obj: Value, key: Value, val: Value) -> bool {
+    let .Some((_, at)) = open_element(vm, obj, key) else { return false }
+    let .Array(aid) = obj else { return false }
+    vm.heap.array_set(aid, at, val)
+    true
+}
+
+pub fn open_is_locked_above(vm: Vm, id: ObjId, key: str) -> bool {
+    let cur = vm.heap.get_proto(id)
+    for _ in 0..64 {
+        let .Some(o) = cur else { return false }
+        if vm.heap.get_prop_meta(o, key) is .Some(m) { return !m.is_accessor && !m.writable }
+        if vm.heap.has_prop(o, key) { return false }
+        cur = vm.heap.get_proto(o)
+    }
+    false
+}
+
+/// The short way for built-ins that fill new arrays and objects, such as `map` and `JSON.parse`.
+pub fn open_quick_create(mut vm: Vm, target: Value, key: Value, val: Value) -> bool {
+    match target {
+        .Object(_) => {
+            let .Str(k) = key else { return false }
+            open_quick_define(mut vm, target, vm.heap.get_str(k), val)
+        }
+        .Array(aid) => {
+            let i = aid.raw.to_u64()
+            if vm.has_exotic_arrays || vm.heap.arrays[i].extra_props.is_some() || vm.heap.arrays[i].virtual_len.is_some() || vm.heap.arrays[i].sparse.is_some() { return false }
+            let at: u64 = match key {
+                .Number(n) => if n >= 0.0 && n < 4294967295.0 && std.f64.trunc(n) == n { n.to_u64() } else { return false }
+                .Str(k) => if parse_canonical_array_index(vm.heap.get_str(k)) is .Some(n) { n.to_u64() } else { return false }
+                _ => return false
+            }
+            if at > vm.heap.arrays[i].items.len() { return false }
+            vm.heap.array_set(aid, at, val)
+            true
+        }
+        _ => false
+    }
+}

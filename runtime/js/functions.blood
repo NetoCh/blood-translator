@@ -1,0 +1,343 @@
+namespace js
+
+// Creating and calling functions, and running a program.
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Plain
+    Arrow
+    Method
+    Getter
+    Setter
+    Base
+    Derived
+}
+
+/// How a function was called.
+@derive(Copy)
+pub struct Call {
+    pub receiver: web_js.Value
+    pub callee: web_js.Value
+    pub target: web_js.Value
+    pub constructs: bool
+}
+
+pub fn function(mut vm: web_js.Vm, id: u32, name: str, arity: u32, env: web_js.EnvId, kind: Kind) -> web_js.Value {
+    let makes_objects = kind == .Plain || kind == .Base || kind == .Derived
+    let fid = web_js.open_new_function(mut vm, id, name, arity, env, makes_objects)
+    if makes_objects { let _ = vm.heap.ensure_fn_prototype(fid) }
+    .Function(fid)
+}
+priv fn name_function(mut vm: web_js.Vm, f: web_js.Value, key: web_js.Value, prefix: str) {
+    let .Function(fid) = f else { return }
+    let name = match key {
+        .Symbol(_) => {
+            let d = vm.display(key)
+            if d.starts_with("Symbol(") && d.len() > 8 { "[${d[7..d.len() - 1]}]" } else { "" }
+        }
+        _ => vm.display(key)
+    }
+    vm.heap.functions[fid.raw.to_u64()].name = "$prefix$name"
+}
+pub fn define_member(mut vm: web_js.Vm, home: web_js.Value, key: str, f: web_js.Value, kind: Kind, enumerable: bool) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let k = text(mut vm, key)
+    put_member(mut vm, home, k, f, kind, enumerable)?
+}
+pub fn define_member_at(mut vm: web_js.Vm, home: web_js.Value, key: web_js.Value, f: web_js.Value, kind: Kind, enumerable: bool) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    name_function(mut vm, f, key, if kind == .Getter { "get " } else if kind == .Setter { "set " } else { "" })
+    put_member(mut vm, home, key, f, kind, enumerable)?
+}
+priv fn put_member(mut vm: web_js.Vm, home: web_js.Value, key: web_js.Value, f: web_js.Value, kind: Kind, enumerable: bool) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let desc = object(mut vm)
+    let part = if kind == .Getter { "get" } else if kind == .Setter { "set" } else { "value" }
+    define(mut vm, desc, part, f)?
+    define(mut vm, desc, "enumerable", .Bool(enumerable))?
+    define(mut vm, desc, "configurable", .Bool(true))?
+    if part == "value" { define(mut vm, desc, "writable", .Bool(true))? }
+    let object_ctor = get(mut vm, .Object(vm.global_obj), "Object")?
+    let define_property = get(mut vm, object_ctor, "defineProperty")?
+    let _ = web_js.invoke_value(mut vm, define_property, object_ctor, [home, key, desc])?
+    if f is .Function(fid) {
+        let holder: Option<web_js.ObjId> = match home {
+            .Object(o) => .Some(o)
+            .Function(h) => .Some(vm.heap.ensure_fn_props(h))
+            _ => .None
+        }
+        vm.heap.functions[fid.raw.to_u64()].home_obj = holder
+    }
+}
+
+pub fn call(mut vm: web_js.Vm, f: web_js.Value, receiver: web_js.Value, args: Vec<web_js.Value>, source: str) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if f is .Function(fid) {
+        let i = fid.raw.to_u64()
+        if vm.heap.functions[i].is_class_ctor {
+            fail type_error(mut vm, "Class constructor ${vm.heap.functions[i].name} cannot be invoked without 'new'")
+        }
+    } else if !web_js.is_callable_value(vm, f) {
+        fail type_error(mut vm, "$source is not a function")
+    }
+    hold(mut vm, f)
+    hold(mut vm, receiver)
+    hold_list(mut vm, args)
+    vm.kept.direct = vm.kept.allowed && is_translated(vm, f)
+    web_js.invoke_value(mut vm, f, receiver, args)?
+}
+pub fn construct(mut vm: web_js.Vm, f: web_js.Value, args: Vec<web_js.Value>, source: str) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if !web_js.is_constructor_value(vm, f) { fail type_error(mut vm, "$source is not a constructor") }
+    hold(mut vm, f)
+    hold_list(mut vm, args)
+    vm.kept.direct = vm.kept.allowed && is_translated(vm, f)
+    web_js.construct_value(mut vm, f, args)?
+}
+
+pub fn arg(args: Vec<web_js.Value>, i: u64) -> web_js.Value { if i < args.len() { args[i] } else { .Undefined } }
+pub fn rest_args(mut vm: web_js.Vm, args: Vec<web_js.Value>, from: u64) -> web_js.Value {
+    let items: Vec<web_js.Value> = []
+    for i in from..args.len() { items.push(args[i]) }
+    array(mut vm, items)
+}
+pub fn push_arg(mut list: Vec<web_js.Value>, v: web_js.Value) { list.push(v) }
+pub fn spread_args(mut vm: web_js.Vm, mut list: Vec<web_js.Value>, v: web_js.Value) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let it = iterate(mut vm, v)?
+    while step(mut vm, it)? { list.push(current(vm, it)) }
+}
+pub fn arguments(mut vm: web_js.Vm, args: Vec<web_js.Value>) -> web_js.Value {
+    let o = vm.heap.alloc_object_with_proto(.Some(vm.object_proto))
+    let hidden = web_js.PropMeta { writable: true, enumerable: false, configurable: true }
+    for i in 0..args.len() { vm.heap.set_prop(o, "$i", args[i]) }
+    vm.heap.set_prop(o, "length", .Number(args.len().to_f64()))
+    vm.heap.set_prop_meta(o, "length", hidden)
+    vm.heap.set_prop(o, "\0is_arguments", .Bool(true))
+    let values = "\0sym:${vm.sym_iterator.raw}"
+    vm.heap.set_prop(o, values, vm.heap.get_prop(vm.array_proto, values))
+    vm.heap.set_prop_meta(o, values, hidden)
+    web_js.open_strict_callee(mut vm, o)
+    .Object(o)
+}
+
+// Called by the program's bridge around every translated function.
+
+pub fn closure(vm: web_js.Vm, fid: web_js.FnId) -> web_js.EnvId { vm.heap.functions[fid.raw.to_u64()].env ?? vm.global_env }
+pub fn enter(mut vm: web_js.Vm, fid: web_js.FnId, receiver: web_js.Value, constructs: bool, target: web_js.Value) -> Call needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let callee: web_js.Value = .Function(fid)
+    if !constructs { return Call { receiver, callee, target: .Undefined, constructs } }
+    if vm.heap.functions[fid.raw.to_u64()].is_derived_ctor { return Call { receiver: .Uninitialized, callee, target, constructs } }
+    let proto = web_js.get_prototype_from_constructor(mut vm, target, "Object", .Object(vm.object_proto))?
+    let receiver = web_js.open_new_instance(mut vm, proto)
+    hold(mut vm, receiver)
+    if vm.heap.functions[fid.raw.to_u64()].is_class_ctor { init_fields(mut vm, callee, receiver)? }
+    Call { receiver, callee, target, constructs }
+}
+pub fn leave(call: Call, result: web_js.Value) -> web_js.Value {
+    if !call.constructs || call.receiver is .Uninitialized || web_js.is_js_object_like(result) { result } else { call.receiver }
+}
+
+// Functions this runtime adds. Their ids start here; translated functions use the ids below.
+pub const OWN: u32 = 1073741824
+const WRITE: u32 = 1073741824
+const KIND: u32 = 1073741825
+const INSIDE: u32 = 1073741826
+const WRAP: u32 = 1073741827
+const WRAP_DONE: u32 = 1073741828
+const NOW: u32 = 1073741829
+const SLEEP: u32 = 1073741830
+const LOOP: u32 = 1073741831
+const UNCAUGHT: u32 = 1073741832
+const IMPORTER: u32 = 1073741833
+const ORDER: u32 = 1073741834
+const OFFSET: u32 = 1073741835
+const ZONE: u32 = 1073741836
+
+pub fn host_call(mut vm: web_js.Vm, id: u32, args: Vec<web_js.Value>) -> web_js.Value needs { std.sys.Stdio, std.sys.Clock } fails { web_js.ExecError } {
+    match id {
+        WRITE => {
+            let line = vm.display(arg(args, 1))
+            let to_errors = vm.display(arg(args, 0)) == "2"
+            try { if to_errors { std.sys.Stdio.write_err_bytes(line)? } else { std.sys.Stdio.write_out(line)? } } catch { std.sys.IoError { .. } => {} }
+            .Undefined
+        }
+        KIND => {
+            let k = kind_name(vm, arg(args, 0))
+            text(mut vm, k)
+        }
+        INSIDE => inside(mut vm, arg(args, 0))
+        WRAP => web_js.open_iter_result(mut vm, arg(args, 0), false)
+        WRAP_DONE => web_js.open_iter_result(mut vm, arg(args, 0), true)
+        NOW => .Number(std.sys.Clock.now().to_f64() / 1000000.0)
+        SLEEP => {
+            if arg(args, 0) is .Number(ms) { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+            .Undefined
+        }
+        LOOP => {
+            vm.heap.set_prop(vm.global_obj, "\0tick", arg(args, 0))
+            .Undefined
+        }
+        IMPORTER => {
+            vm.heap.set_prop(vm.global_obj, "\0import", arg(args, 0))
+            .Undefined
+        }
+        ORDER => {
+            let out: Vec<web_js.Value> = []
+            if arg(args, 0) is .Number(id) { for n in vm.kept.modules[id.to_u64()].order { out.push(.Number(n.to_f64())) } }
+            array(mut vm, out)
+        }
+        OFFSET => .Number(web_js.open_offset(mut vm, number_arg(args, 0), arg(args, 1) is .Bool(local) && local))
+        ZONE => {
+            let name = web_js.open_zone_title(mut vm, number_arg(args, 0))
+            text(mut vm, name)
+        }
+        UNCAUGHT => {
+            vm.heap.set_prop(vm.global_obj, "\0uncaught", arg(args, 0))
+            .Undefined
+        }
+        web_js.WALL => .Number(std.f64.floor(std.sys.Clock.wall().ns.to_f64() / 1000000.0))
+        _ => .Undefined
+    }
+}
+
+priv fn number_arg(args: Vec<web_js.Value>, i: u64) -> f64 { if arg(args, i) is .Number(n) { n } else { std.f64.NAN } }
+
+priv fn kind_name(vm: web_js.Vm, v: web_js.Value) -> str {
+    match v {
+        .Function(f) => {
+            let i = f.raw.to_u64()
+            if vm.heap.functions[i].is_class_ctor { return "class" }
+            let is_async = vm.heap.functions[i].is_async
+            if vm.heap.functions[i].is_generator { if is_async { "AsyncGeneratorFunction" } else { "GeneratorFunction" } } else if is_async { "AsyncFunction" } else { "Function" }
+        }
+        .Object(o) => {
+            if vm.heap.get_own_prop(o, "\0is_arguments").is_some() { return "Arguments" }
+            if vm.heap.get_own_prop(o, "\0is_error").is_some() { return "Error" }
+            match vm.heap.get_own_prop(o, "\0prim") {
+                .Some(.Number(_)) => "Number"
+                .Some(.Str(_)) => "String"
+                .Some(.Bool(_)) => "Boolean"
+                .Some(.BigInt(_)) => "BigInt"
+                .Some(.Symbol(_)) => "Symbol"
+                _ => "Object"
+            }
+        }
+        .Array(_) => "Array"
+        .Promise(_) => "Promise"
+        .Proxy(p) => if web_js.open_is_namespace(vm, p) { "Module" } else { "Proxy" }
+        .RegExp(_) => "RegExp"
+        .Map(_) => "Map"
+        .Set(_) => "Set"
+        .WeakMap(_) => "WeakMap"
+        .WeakSet(_) => "WeakSet"
+        .ArrayBuffer(_) => "ArrayBuffer"
+        .Uint8Array(_) => "TypedArray"
+        .Generator(_) => "Generator"
+        _ => "Object"
+    }
+}
+priv fn inside(mut vm: web_js.Vm, v: web_js.Value) -> web_js.Value {
+    match v {
+        .Promise(p) => {
+            let i = p.raw.to_u64()
+            let state = match vm.heap.promises[i].state {
+                .Pending => "pending"
+                .Fulfilled => "fulfilled"
+                .Rejected => "rejected"
+            }
+            let s = text(mut vm, state)
+            array(mut vm, [s, vm.heap.promises[i].value])
+        }
+        .Proxy(p) => {
+            let target = web_js.open_proxy_target(vm, p)
+            array(mut vm, [target])
+        }
+        _ => array(mut vm, [])
+    }
+}
+
+pub fn start(zone: str) -> web_js.Vm {
+    let vm = web_js.Vm.new()
+    web_js.open_set_zone(mut vm, zone)
+    vm.has_host = true
+    vm.max_instructions = std.u64.MAX
+    let host = vm.heap.alloc_object()
+    let write = vm.heap.alloc_host_native_fn(WRITE, "write")
+    vm.heap.set_prop(host, "write", .Function(write))
+    let now = vm.heap.alloc_host_native_fn(NOW, "now")
+    vm.heap.set_prop(host, "now", .Function(now))
+    let sleep = vm.heap.alloc_host_native_fn(SLEEP, "sleep")
+    vm.heap.set_prop(host, "sleep", .Function(sleep))
+    let tick = vm.heap.alloc_host_native_fn(LOOP, "loop")
+    vm.heap.set_prop(host, "loop", .Function(tick))
+    let uncaught = vm.heap.alloc_host_native_fn(UNCAUGHT, "uncaught")
+    vm.heap.set_prop(host, "uncaught", .Function(uncaught))
+    let importer = vm.heap.alloc_host_native_fn(IMPORTER, "importer")
+    vm.heap.set_prop(host, "importer", .Function(importer))
+    let order = vm.heap.alloc_host_native_fn(ORDER, "order")
+    vm.heap.set_prop(host, "order", .Function(order))
+    let evaluate = vm.heap.alloc_host_native_fn(web_js.EVALUATE, "evaluate")
+    vm.heap.set_prop(host, "evaluate", .Function(evaluate))
+    let names = vm.heap.alloc_host_native_fn(web_js.NAMESPACE, "namespace")
+    vm.heap.set_prop(host, "namespace", .Function(names))
+    let kind = vm.heap.alloc_host_native_fn(KIND, "kind")
+    vm.heap.set_prop(host, "kind", .Function(kind))
+    let offset = vm.heap.alloc_host_native_fn(OFFSET, "offset")
+    vm.heap.set_prop(host, "offset", .Function(offset))
+    let zone_name = vm.heap.alloc_host_native_fn(ZONE, "zone")
+    vm.heap.set_prop(host, "zone", .Function(zone_name))
+    let look = vm.heap.alloc_host_native_fn(INSIDE, "inside")
+    vm.heap.set_prop(host, "inside", .Function(look))
+    vm.heap.set_prop(vm.global_obj, "__ts2blood", .Object(host))
+    vm
+}
+
+/// The computer's time zone: `TZ`, or else what /etc/localtime points to.
+pub fn zone_name() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("TZ") is .Some(set) { return if set.is_empty() { "UTC" } else { set.replace(":", "") } }
+    let link = try { std.sys.Fs.read_link("/etc/localtime")? } catch { std.sys.IoError { .. } => return "UTC" }
+    let parts = link.split("zoneinfo/")
+    if parts.len() == 2 { parts[1].clone() } else { "UTC" }
+}
+
+/// Prints a failure that nothing caught.
+priv fn report(mut vm: web_js.Vm, e: web_js.ExecError) -> u8 needs { web_js.HostBridge, std.sys.Stdio } {
+    match e {
+        .JsThrow(v) => {
+            if vm.heap.get_own_prop(vm.global_obj, "\0uncaught") is .Some(show) {
+                vm.kept.direct = false
+                let shown = try web_js.invoke_value(mut vm, show, .Undefined, [v])
+                if shown.is_ok() { return 1 }
+            }
+            std.sys.Stdio.eprintln("Uncaught ${web_js.format_uncaught(vm.heap, v)}")
+        }
+        .VmError(x) => std.sys.Stdio.eprintln("Uncaught ${x.message()}")
+    }
+    1
+}
+/// Runs promise jobs and timers until nothing is left or, with `only_main`, until the file that waits goes on.
+/// Returns the exit status.
+pub fn settle(mut vm: web_js.Vm, only_main: bool) -> u8 needs { web_js.HostBridge, std.sys.Stdio } {
+    while true {
+        vm.kept.idle = true
+        let jobs: Result<(), web_js.Error> = try { vm.drain_microtasks_with_host()? }
+        vm.kept.idle = false
+        if jobs is .Err(e) {
+            std.sys.Stdio.eprintln("Uncaught ${e.message()}")
+            return 1
+        }
+        // A promise that failed with nobody listening ends the program, as in Node.
+        if vm.kept.rejected.len() > 0 {
+            let p = vm.kept.rejected[0].raw.to_u64()
+            return report(mut vm, .JsThrow(vm.heap.promises[p].value))
+        }
+        if only_main && main_state(vm) is .Some(.Fulfilled) { return 0 }
+        let .Some(tick) = vm.heap.get_own_prop(vm.global_obj, "\0tick") else { break }
+        vm.kept.direct = true
+        let ticked = try web_js.invoke_value(mut vm, tick, .Undefined, [])
+        match move ticked {
+            .Ok(more) => if !truthy(vm, more) { break }
+            .Err(e) => return report(mut vm, e)
+        }
+    }
+    // Node's status for a file that still waits when nothing can happen any more.
+    if main_state(vm) is .Some(.Pending) { 13 } else { 0 }
+}
+priv fn main_state(vm: web_js.Vm) -> Option<web_js.PromiseState> {
+    if vm.heap.get_own_prop(vm.global_obj, "\0main") is .Some(.Promise(p)) { .Some(vm.heap.promises[p.raw.to_u64()].state) } else { .None }
+}

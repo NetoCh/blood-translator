@@ -1,0 +1,57 @@
+namespace js
+
+// Variables that outlive their function, and global names.
+
+pub fn scope(mut vm: web_js.Vm, parent: web_js.EnvId) -> web_js.EnvId { vm.heap.alloc_env(.Some(parent)) }
+
+/// Creates a variable, or gives it its first value. `.Uninitialized` marks one whose declaration hasn't run.
+pub fn declare(mut vm: web_js.Vm, env: web_js.EnvId, name: str, v: web_js.Value) { vm.heap.env_define(env, name, v) }
+
+pub fn load(vm: web_js.Vm, env: web_js.EnvId, name: str) -> web_js.Value { vm.heap.env_get(env, name) ?? .Undefined }
+pub fn load_checked(mut vm: web_js.Vm, env: web_js.EnvId, name: str) -> web_js.Value fails { web_js.ExecError } {
+    let v = load(vm, env, name)
+    check_ready(mut vm, v, name)?
+    v
+}
+pub fn store(mut vm: web_js.Vm, env: web_js.EnvId, name: str, v: web_js.Value) { let _ = vm.heap.env_set(env, name, v) }
+pub fn store_checked(mut vm: web_js.Vm, env: web_js.EnvId, name: str, v: web_js.Value) -> () fails { web_js.ExecError } {
+    let old = load(vm, env, name)
+    check_ready(mut vm, old, name)?
+    store(mut vm, env, name, v)
+}
+pub fn check_ready(mut vm: web_js.Vm, v: web_js.Value, name: str) -> () fails { web_js.ExecError } {
+    if v is .Uninitialized {
+        fail reference_error(mut vm, if name == "this" {
+            "Must call super constructor in derived class before accessing 'this' or returning from derived constructor"
+        } else {
+            "Cannot access '$name' before initialization"
+        })
+    }
+}
+
+/// A copy of a loop's variables for its next turn.
+pub fn next_turn(mut vm: web_js.Vm, env: web_js.EnvId) -> web_js.EnvId {
+    let i = env.raw.to_u64()
+    let copy = vm.heap.alloc_env(vm.heap.env_parent(env))
+    let names: Vec<str> = vm.heap.envs[i].bindings.keys_view().to_vec()
+    for name in names { vm.heap.env_define(copy, name, vm.heap.env_get(env, name) ?? .Undefined) }
+    copy
+}
+
+pub fn global(mut vm: web_js.Vm, name: str) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if vm.heap.env_get(vm.global_env, name) is .Some(v) { return v }
+    if !has_global(mut vm, name)? { fail reference_error(mut vm, "$name is not defined") }
+    web_js.get_member(mut vm, .Object(vm.global_obj), name)?
+}
+priv fn has_global(mut vm: web_js.Vm, name: str) -> bool needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let key = text(mut vm, name)
+    web_js.open_in(mut vm, key, .Object(vm.global_obj))?
+}
+pub fn set_global(mut vm: web_js.Vm, name: str, v: web_js.Value) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if !has_global(mut vm, name)? { fail reference_error(mut vm, "$name is not defined") }
+    set(mut vm, .Object(vm.global_obj), name, v)?
+    if vm.heap.env_get(vm.global_env, name).is_some() { let _ = vm.heap.env_set(vm.global_env, name, v) }
+}
+pub fn type_of_global(mut vm: web_js.Vm, name: str) -> web_js.Value {
+    type_of(mut vm, vm.heap.env_get(vm.global_env, name) ?? vm.heap.get_prop(vm.global_obj, name))
+}

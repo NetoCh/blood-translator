@@ -1,0 +1,7 @@
+/// `js`: what translated programs call. JavaScript's operations, on blood-js's engine.
+Package {
+    name: "js"
+    version: "0.1.0"
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    deps: [Dep { name: "web_js" }]
+}

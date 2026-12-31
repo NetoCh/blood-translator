@@ -1,0 +1,203 @@
+namespace js
+
+// Classes, `super` and private names.
+
+pub fn class(mut vm: web_js.Vm, id: u32, name: str, arity: u32, env: web_js.EnvId, parent: web_js.Value, source: str) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let has_parent = !(parent is .Uninitialized)
+    if has_parent && !(parent is .Null) && !web_js.is_constructor_value(vm, parent) {
+        let shown = if web_js.is_js_object_like(parent) && !(parent is .Function(_)) { "#<Object>" } else { vm.display(parent) }
+        fail type_error(mut vm, "Class extends value $shown is not a constructor or null")
+    }
+    let _ = source
+    let fid = web_js.open_new_function(mut vm, id, name, arity, env, true)
+    web_js.open_setup_class(mut vm, .Function(fid), if has_parent { parent } else { .Undefined })?
+    vm.heap.functions[fid.raw.to_u64()].is_derived_ctor = has_parent
+    // `super.x` in static members starts from the class's parent.
+    let props = vm.heap.ensure_fn_props(fid)
+    vm.heap.set_prop(props, "\0owner_fn", .Function(fid))
+    .Function(fid)
+}
+pub fn class_prototype(mut vm: web_js.Vm, class: web_js.Value) -> web_js.Value {
+    if class is .Function(fid) { .Object(vm.heap.ensure_fn_prototype(fid)) } else { .Undefined }
+}
+
+/// Sets the function that gives new instances their fields and private methods.
+pub fn class_fields(mut vm: web_js.Vm, class: web_js.Value, setup: web_js.Value) {
+    let .Function(fid) = class else { return }
+    let .Function(f) = setup else { return }
+    vm.heap.functions[f.raw.to_u64()].home_obj = .Some(vm.heap.ensure_fn_prototype(fid))
+    let props = vm.heap.ensure_fn_props(fid)
+    vm.heap.set_prop(props, "\0fields", setup)
+}
+pub fn init_fields(mut vm: web_js.Vm, class: web_js.Value, instance: web_js.Value) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let .Function(fid) = class else { return }
+    let props = vm.heap.ensure_fn_props(fid)
+    if vm.heap.get_own_prop(props, "\0fields") is .Some(setup) { let _ = web_js.invoke_value(mut vm, setup, instance, [])? }
+}
+/// Runs static fields and static blocks.
+pub fn class_statics(mut vm: web_js.Vm, class: web_js.Value, setup: web_js.Value) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let .Function(fid) = class else { return }
+    let .Function(f) = setup else { return }
+    vm.heap.functions[f.raw.to_u64()].home_obj = .Some(vm.heap.ensure_fn_props(fid))
+    let _ = web_js.invoke_value(mut vm, setup, class, [])?
+}
+
+pub fn super_constructor(mut vm: web_js.Vm, callee: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } { web_js.open_prototype_of(mut vm, callee)? }
+pub fn super_construct(mut vm: web_js.Vm, parent: web_js.Value, callee: web_js.Value, args: Vec<web_js.Value>, target: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let .Function(fid) = callee else { return .Undefined }
+    if !web_js.is_constructor_value(vm, parent) {
+        fail type_error(mut vm, "Super constructor ${vm.display(parent)} of anonymous class is not a constructor")
+    }
+    let made = web_js.open_construct(mut vm, parent, args, target)?
+    if parent is .Function(p) {
+        // The engine's own constructors need telling which prototype the new object gets.
+        let native = vm.heap.functions[p.raw.to_u64()].native
+        if !(native is .Some(.Host(_))) { web_js.open_native_super(mut vm, fid, target, made)? }
+    }
+    made
+}
+pub fn check_first_super(mut vm: web_js.Vm, old: web_js.Value) -> () fails { web_js.ExecError } {
+    if !(old is .Uninitialized) { fail reference_error(mut vm, "Super constructor may only be called once") }
+}
+/// What `new` gives for a derived class: an object the constructor returned, or `this`.
+pub fn derived_result(mut vm: web_js.Vm, returned: web_js.Value, this: web_js.Value) -> web_js.Value fails { web_js.ExecError } {
+    if web_js.is_js_object_like(returned) { return returned }
+    if !(returned is .Undefined) { fail type_error(mut vm, "Derived constructors may only return object or undefined") }
+    check_ready(mut vm, this, "this")?
+    this
+}
+
+priv fn super_base(mut vm: web_js.Vm, callee: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let .Function(fid) = callee else { return .Undefined }
+    let .Some(home) = vm.heap.functions[fid.raw.to_u64()].home_obj else { return .Undefined }
+    if vm.heap.get_own_prop(home, "\0owner_fn") is .Some(class) { return web_js.open_prototype_of(mut vm, class)? }
+    web_js.open_prototype_of(mut vm, .Object(home))?
+}
+pub fn super_get(mut vm: web_js.Vm, callee: web_js.Value, receiver: web_js.Value, key: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let base = super_base(mut vm, callee)?
+    let k = web_js.to_prop_key_vm(mut vm, key)?
+    if is_nullish(base) { fail type_error(mut vm, "Cannot read properties of ${vm.display(base)} (reading '$k')") }
+    web_js.open_get_for(mut vm, base, k, receiver)?
+}
+pub fn super_set(mut vm: web_js.Vm, callee: web_js.Value, receiver: web_js.Value, key: web_js.Value, v: web_js.Value) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let base = super_base(mut vm, callee)?
+    let k = web_js.to_prop_key_vm(mut vm, key)?
+    if is_nullish(base) { fail type_error(mut vm, "Cannot set properties of ${vm.display(base)} (setting '$k')") }
+    if !web_js.open_set_for(mut vm, base, k, v, receiver)? { fail refused_write(mut vm, receiver, k) }
+}
+
+// Private names. Running a class makes a new record for each `#name`; objects that have
+// the member hold it under a hidden property that carries the record's number.
+
+@derive(Copy, Eq)
+pub enum Private {
+    Field
+    Method
+    Accessor
+}
+
+pub fn private_name(mut vm: web_js.Vm, name: str, kind: Private, of_class: bool, class: str) -> web_js.Value {
+    let r = vm.heap.alloc_object_with_proto(.None)
+    let slot: web_js.Value = .Str(vm.heap.alloc_str("\0priv:${r.raw}:$name"))
+    vm.heap.set_prop(r, "\0slot", slot)
+    let shown: web_js.Value = .Str(vm.heap.alloc_str(name))
+    vm.heap.set_prop(r, "\0name", shown)
+    vm.heap.set_prop(r, "\0kind", .Number(if kind == .Field { 0.0 } else if kind == .Method { 1.0 } else { 2.0 }))
+    if kind != .Field {
+        let owner = if class.is_empty() { "anonymous" } else { class }
+        let message = if of_class { "Receiver must be class $owner" } else { "Receiver must be an instance of class $owner" }
+        let m: web_js.Value = .Str(vm.heap.alloc_str(message))
+        vm.heap.set_prop(r, "\0needs", m)
+    }
+    .Object(r)
+}
+pub fn private_member(mut vm: web_js.Vm, name: web_js.Value, home: web_js.Value, f: web_js.Value, kind: Kind) {
+    let .Object(r) = name else { return }
+    vm.heap.set_prop(r, if kind == .Getter { "\0get" } else if kind == .Setter { "\0set" } else { "\0call" }, f)
+    if f is .Function(fid) {
+        let holder: Option<web_js.ObjId> = match home {
+            .Object(o) => .Some(o)
+            .Function(h) => .Some(vm.heap.ensure_fn_props(h))
+            _ => .None
+        }
+        vm.heap.functions[fid.raw.to_u64()].home_obj = holder
+    }
+}
+
+/// The object that holds `v`'s private members. Values without hidden properties of their own get one on the side.
+priv fn private_holder(mut vm: web_js.Vm, v: web_js.Value, create: bool) -> Option<web_js.ObjId> fails { web_js.ExecError } {
+    match v {
+        .Object(o) => return .Some(o)
+        .Function(f) => return .Some(vm.heap.ensure_fn_props(f))
+        .Array(a) => return .Some(web_js.open_array_props(mut vm, a))
+        _ => {}
+    }
+    if !web_js.is_js_object_like(v) { return .None }
+    let map: web_js.WeakMapId = if vm.heap.get_own_prop(vm.global_obj, "\0privates") is .Some(.WeakMap(m)) {
+        m
+    } else {
+        let m = vm.heap.alloc_weak_map()
+        vm.heap.set_prop(vm.global_obj, "\0privates", .WeakMap(m))
+        m
+    }
+    if web_js.open_weak_get(vm, map, v) is .Some(.Object(o)) { return .Some(o) }
+    if !create { return .None }
+    let o = vm.heap.alloc_object_with_proto(.None)
+    web_js.open_weak_set(mut vm, map, v, .Object(o))?
+    .Some(o)
+}
+priv fn part(vm: web_js.Vm, name: web_js.Value, key: str) -> web_js.Value { if name is .Object(r) { vm.heap.get_own_prop(r, key) ?? .Undefined } else { .Undefined } }
+priv fn part_text(vm: web_js.Vm, name: web_js.Value, key: str) -> str { vm.display(part(vm, name, key)) }
+
+priv fn kind_of(vm: web_js.Vm, name: web_js.Value) -> Private {
+    match part_text(vm, name, "\0kind") {
+        "0" => .Field
+        "1" => .Method
+        _ => .Accessor
+    }
+}
+
+pub fn private_add(mut vm: web_js.Vm, obj: web_js.Value, name: web_js.Value, v: web_js.Value) -> () fails { web_js.ExecError } {
+    let slot = part_text(vm, name, "\0slot")
+    let .Some(h) = private_holder(mut vm, obj, true)? else { return }
+    if vm.heap.get_own_prop(h, slot).is_some() { fail type_error(mut vm, "Cannot initialize ${part_text(vm, name, "\0name")} twice on the same object") }
+    vm.heap.set_prop(h, slot, v)
+}
+pub fn has_private(mut vm: web_js.Vm, obj: web_js.Value, name: web_js.Value) -> bool fails { web_js.ExecError } {
+    if !web_js.is_js_object_like(obj) { fail type_error(mut vm, "Cannot use 'in' operator to search for '${part_text(vm, name, "\0name")}' in ${vm.display(obj)}") }
+    let .Some(h) = private_holder(mut vm, obj, false)? else { return false }
+    vm.heap.get_own_prop(h, part_text(vm, name, "\0slot")).is_some()
+}
+pub fn get_private(mut vm: web_js.Vm, obj: web_js.Value, name: web_js.Value) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let shown = part_text(vm, name, "\0name")
+    if is_nullish(obj) { fail type_error(mut vm, "Cannot read properties of ${vm.display(obj)} (reading '$shown')") }
+    let found: Option<web_js.Value> = if private_holder(mut vm, obj, false)? is .Some(h) { vm.heap.get_own_prop(h, part_text(vm, name, "\0slot")) } else { .None }
+    let kind = kind_of(vm, name)
+    let .Some(v) = found else {
+        fail type_error(mut vm, if kind == .Field { "Cannot read private member $shown from an object whose class did not declare it" } else { part_text(vm, name, "\0needs") })
+    }
+    if kind == .Field { return v }
+    if kind == .Method { return part(vm, name, "\0call") }
+    let getter = part(vm, name, "\0get")
+    if getter is .Undefined { fail type_error(mut vm, "'$shown' was defined without a getter") }
+    web_js.invoke_value(mut vm, getter, obj, [])?
+}
+pub fn set_private(mut vm: web_js.Vm, obj: web_js.Value, name: web_js.Value, v: web_js.Value) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let shown = part_text(vm, name, "\0name")
+    if is_nullish(obj) { fail type_error(mut vm, "Cannot set properties of ${vm.display(obj)} (setting '$shown')") }
+    let kind = kind_of(vm, name)
+    let slot = part_text(vm, name, "\0slot")
+    let holder = private_holder(mut vm, obj, false)?
+    let has: bool = if holder is .Some(h) { vm.heap.get_own_prop(h, slot).is_some() } else { false }
+    if !has {
+        fail type_error(mut vm, if kind == .Field { "Cannot write private member $shown to an object whose class did not declare it" } else { part_text(vm, name, "\0needs") })
+    }
+    if kind == .Method { fail type_error(mut vm, "Private method '$shown' is not writable") }
+    if kind == .Accessor {
+        let setter = part(vm, name, "\0set")
+        if setter is .Undefined { fail type_error(mut vm, "'$shown' was defined without a setter") }
+        let _ = web_js.invoke_value(mut vm, setter, obj, [v])?
+        return
+    }
+    if holder is .Some(h) { vm.heap.set_prop(h, slot, v) }
+}

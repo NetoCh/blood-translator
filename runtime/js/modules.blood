@@ -1,0 +1,126 @@
+namespace js
+
+// Files that import each other.
+
+pub fn add_module(mut vm: web_js.Vm, main: u32, linked: bool, move order: Vec<u32>, move offers: Option<Vec<str>>) {
+    let id = vm.kept.modules.len().to_u32()
+    vm.kept.modules.push(web_js.Module { main, linked, order: move order, offers: move offers })
+    web_js.open_module_record(mut vm, id)
+}
+
+/// Runs the file `start` with everything it imports, and then what they left to do. Returns the exit status.
+pub fn run_program(mut vm: web_js.Vm, start: u32) -> u8 needs { web_js.HostBridge, std.sys.Stdio } {
+    vm.kept.allowed = true
+    let ran = try {
+        for i in 0..vm.kept.modules.len() {
+            if vm.kept.modules[i].linked {
+                vm.kept.modules[i].linked = false
+                let link = web_js.open_new_function(mut vm, vm.kept.modules[i].main + 1, "", 0, vm.global_env, false)
+                let _ = web_js.invoke_value(mut vm, .Function(link), .Undefined, [])?
+            }
+        }
+        let order = vm.kept.modules[start.to_u64()].order.clone()
+        for id in order {
+            let gave = evaluate(mut vm, id)?
+            vm.heap.set_prop(vm.global_obj, "\0main", gave)
+            // A file that waits holds up the files after it.
+            if gave is .Promise(_) && id != start {
+                let status = settle(mut vm, true)
+                if status != 0 { return status }
+            }
+        }
+    }
+    match move ran {
+        .Ok(_) => settle(mut vm, false)
+        .Err(e) => report(mut vm, e)
+    }
+}
+
+/// Runs a file that hasn't run yet. Gives a promise when it waits. An error is kept and thrown each time.
+pub fn evaluate(mut vm: web_js.Vm, id: u32) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let i = id.to_u64()
+    if vm.kept.modules[i].started {
+        if vm.kept.modules[i].failed { fail web_js.ExecError.JsThrow(vm.kept.modules[i].gave) }
+        return vm.kept.modules[i].gave
+    }
+    vm.kept.modules[i].started = true
+    let f = web_js.open_new_function(mut vm, vm.kept.modules[i].main, "", 0, vm.global_env, false)
+    vm.kept.direct = vm.kept.depth == 0
+    let ran = try web_js.invoke_value(mut vm, .Function(f), .Undefined, [])
+    match move ran {
+        .Ok(v) => {
+            if v is .Promise(_) { vm.kept.modules[i].gave = v }
+            if vm.kept.modules[i].offers is .Some(names) { offer(mut vm, id, names.clone())? }
+            vm.kept.modules[i].gave
+        }
+        .Err(.JsThrow(e)) => {
+            vm.kept.modules[i].failed = true
+            vm.kept.modules[i].gave = e
+            fail web_js.ExecError.JsThrow(e)
+        }
+        .Err(e) => fail e
+    }
+}
+
+/// Copies what a CommonJS file put into `module.exports` to where imports look.
+priv fn offer(mut vm: web_js.Vm, id: u32, names: Vec<str>) -> () needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let env = web_js.open_env_of(vm, id)
+    let exports = get(mut vm, load(vm, env, "module"), "exports")?
+    vm.heap.env_define(env, "%exports", exports)
+    for name in names {
+        let v: web_js.Value = if is_nullish(exports) { .Undefined } else { get(mut vm, exports, name)? }
+        vm.heap.env_define(env, "%cjs:$name", v)
+    }
+}
+
+pub fn module_scope(mut vm: web_js.Vm, id: u32) -> web_js.EnvId {
+    let env = vm.heap.alloc_env(.Some(vm.global_env))
+    web_js.open_module_env(mut vm, id, env)
+    vm.kept.scopes.push(env)
+    env
+}
+pub fn module_env(vm: web_js.Vm, id: u32) -> web_js.EnvId { web_js.open_env_of(vm, id) }
+pub fn module_exports(mut vm: web_js.Vm, id: u32, move names: Vec<str>, modules: Vec<u32>, locals: Vec<str>) {
+    for i in 0..names.len() { let _ = vm.kept.modules[id.to_u64()].exports.insert(names[i].clone(), (modules[i], locals[i].clone())) }
+    web_js.open_module_names(mut vm, id, move names)
+}
+/// Reads an imported variable where it lives.
+pub fn load_from(mut vm: web_js.Vm, id: u32, name: str, shown: str) -> web_js.Value fails { web_js.ExecError } {
+    let v = vm.heap.env_get(web_js.open_env_of(vm, id), name) ?? .Uninitialized
+    if v is .Uninitialized { fail reference_error(mut vm, "Cannot access '$shown' before initialization") }
+    v
+}
+pub fn names_of(mut vm: web_js.Vm, id: u32) -> web_js.Value { web_js.open_namespace(mut vm, id) }
+
+pub fn require(mut vm: web_js.Vm, id: i32, name: str) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    if id < 0 { fail not_found(mut vm, name, "MODULE_NOT_FOUND")? }
+    let module = id.to_u32()
+    for needed in vm.kept.modules[module.to_u64()].order.clone() { let _ = evaluate(mut vm, needed)? }
+    if vm.kept.modules[module.to_u64()].offers.is_some() { return get(mut vm, load(vm, web_js.open_env_of(vm, module), "module"), "exports")? }
+    if name.ends_with(".json") { return load(vm, web_js.open_env_of(vm, module), "*default*") }
+    names_of(mut vm, module)
+}
+priv fn not_found(mut vm: web_js.Vm, name: str, code: str) -> web_js.ExecError needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let e = web_js.new_js_error(mut vm.heap, "Error", "Cannot find module '$name'")
+    let shown = text(mut vm, code)
+    set(mut vm, e, "code", shown)?
+    web_js.ExecError.JsThrow(e)
+}
+/// `import(...)`. The part that waits is in console.ts.
+pub fn import_module(mut vm: web_js.Vm, id: i32, name: str) -> web_js.Value needs { web_js.HostBridge } fails { web_js.ExecError } {
+    let importer = vm.heap.get_own_prop(vm.global_obj, "\0import") ?? .Undefined
+    let shown = text(mut vm, name)
+    call(mut vm, importer, .Undefined, [.Number(id.to_f64()), shown], "import")?
+}
+pub fn import_meta(mut vm: web_js.Vm, id: u32, file: str, dir: str) -> web_js.Value {
+    if web_js.open_meta(vm, id) is .Some(o) { return .Object(o) }
+    let o = vm.heap.alloc_object_with_proto(.None)
+    let folder = text(mut vm, dir)
+    vm.heap.set_prop(o, "dirname", folder)
+    let path = text(mut vm, file)
+    vm.heap.set_prop(o, "filename", path)
+    let url = text(mut vm, "file://$file")
+    vm.heap.set_prop(o, "url", url)
+    web_js.open_set_meta(mut vm, id, o)
+    .Object(o)
+}

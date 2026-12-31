@@ -1,0 +1,3 @@
+# Installed packages and compiled code. The packages under tests/cases are part of the tests.
+/node_modules/
+/dist/

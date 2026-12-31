@@ -1,0 +1,572 @@
+namespace web_js
+
+// Parts of the engine's built-ins that gave wrong answers, written again. `hooks` in src/cli.ts puts them in place.
+
+// ---- Local time -------------------------------------------------------------
+
+/// Sets the computer's time zone, by its name.
+pub fn open_set_zone(mut vm: Vm, name: str) {
+    vm.tz_name = if tzdb_lookup_entry(name) is .Some((id, _, _)) { id } else { "UTC" }
+}
+priv fn open_offset_at(mut vm: Vm, ms: f64) -> f64 {
+    if vm.kept.zone.is_none() {
+        let .Some((_, _, z)) = tzdb_lookup_entry(if vm.tz_name.is_empty() { "UTC" } else { vm.tz_name }) else { return 0.0 }
+        vm.kept.zone = .Some(tzdb_parse_zone(z))
+    }
+    let .Some(zone) = vm.kept.zone else { return 0.0 }
+    tzdb_zone_offset_at(zone, std.f64.floor(ms / 1000.0).to_i64()).to_f64() * 1000.0
+}
+/// How far local time is ahead, in milliseconds. With `local`, `ms` is a local time itself.
+/// An hour that is skipped counts with the offset before it, and one that comes twice is its first time.
+pub fn open_offset(mut vm: Vm, ms: f64, local: bool) -> f64 {
+    if !std.f64.is_finite(ms) || std.f64.abs(ms) > 8650000000000000.0 { return 0.0 }
+    if !local { return open_offset_at(mut vm, ms) }
+    let before = open_offset_at(mut vm, ms - 86400000.0)
+    let after = open_offset_at(mut vm, ms + 86400000.0)
+    if before == after || open_offset_at(mut vm, ms - before) == before { return before }
+    if open_offset_at(mut vm, ms - after) == after { after } else { before }
+}
+priv fn open_to_utc(mut vm: Vm, ms: f64) -> f64 { normalize_date_ms(ms - open_offset(mut vm, ms, true)) }
+/// What the zone is called at that moment.
+pub fn open_zone_title(mut vm: Vm, ms: f64) -> str {
+    let minutes = (open_offset(mut vm, ms, false) / 60000.0).to_i64()
+    dtf_format_tz_name(if vm.tz_name.is_empty() { "UTC" } else { vm.tz_name }, minutes, "long")
+}
+priv fn open_zone_name(tz: str, minutes: i64, style: str) -> Option<str> {
+    if style != "long" && style != "short" { return .None }
+    for group in OPEN_ZONES.split(";") {
+        let halves = group.split("=")
+        if !halves[1].contains(" $tz ") { continue }
+        for entry in halves[0].split("|") {
+            let parts = entry.split(":")
+            if parts[0] != "$minutes" { continue }
+            if style == "long" { return .Some(parts[1].clone()) }
+            if !parts[2].is_empty() { return .Some(parts[2].clone()) }
+        }
+        if style == "long" { return .None }
+        let size = if minutes < 0 { -minutes } else { minutes }
+        let rest = if size % 60 == 0 { "" } else { ":${dtf_pad2(size % 60)}" }
+        return .Some(if minutes == 0 { "GMT" } else { "GMT${if minutes < 0 { "-" } else { "+" }}${size / 60}$rest" })
+    }
+    .None
+}
+
+// ---- Reading dates ------------------------------------------------------------
+
+priv enum DatePart {
+    End
+    Space
+    Number(i64, u64)
+    Word(str, u64)
+    Mark(u8)
+}
+priv fn open_date_parts(s: str) -> Vec<DatePart> {
+    let out: Vec<DatePart> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= '0' && b <= '9' {
+            let n: i64 = 0
+            let from = i
+            while i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '9' {
+                if n < 100000000 { n = n * 10 + (s.byte(i) - '0').to_i64() }
+                i += 1
+            }
+            out.push(.Number(n, i - from))
+        } else if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') {
+            let word = ""
+            let from = i
+            while i < s.len() && ((s.byte(i) >= 'a' && s.byte(i) <= 'z') || (s.byte(i) >= 'A' && s.byte(i) <= 'Z')) {
+                if i - from < 3 { std.text.push_scalar(mut word, (s.byte(i) | 32u8).to_u32()) }
+                i += 1
+            }
+            out.push(.Word(word, i - from))
+        } else if b == 32u8 || (b >= 9u8 && b <= 13u8) {
+            i += 1
+            out.push(.Space)
+        } else {
+            i += 1
+            out.push(.Mark(b))
+        }
+    }
+    out.push(.End)
+    out.push(.End)
+    out
+}
+priv struct DateDraft {
+    days: Vec<i64> = []
+    month: i64 = 0
+    times: Vec<i64> = []
+    noon: i64 = -1
+    sign: i64 = 0
+    hour: i64 = -1
+    minute: i64 = -1
+    iso: bool = false
+}
+priv fn open_is_mark(p: DatePart, b: u8) -> bool { p is .Mark(m) && m == b }
+priv fn open_exact(p: DatePart, digits: u64) -> i64 { if p is .Number(n, len) && len == digits { n } else { -1 } }
+priv fn open_thousandths(n: i64, len: u64) -> i64 {
+    let v = n
+    let l = if len > 9 { 9u64 } else { len }
+    while l > 3 { v = v / 10; l -= 1 }
+    if len == 1 { v * 100 } else if len == 2 { v * 10 } else { v }
+}
+/// Reads the standard form. Gives where the free form has to go on, or `None` when the text can't be a date.
+priv fn open_iso_date(parts: Vec<DatePart>, mut d: DateDraft) -> Option<u64> {
+    let i: u64 = 0
+    if parts[0] is .Mark(m) && (m == '+' || m == '-') {
+        let year = open_exact(parts[1], 6)
+        if year < 0 || (m == '-' && year == 0) { return .Some(0) }
+        d.days.push(if m == '-' { -year } else { year })
+        i = 2
+    } else {
+        let year = open_exact(parts[0], 4)
+        if year < 0 { return .Some(0) }
+        d.days.push(year)
+        i = 1
+    }
+    if open_is_mark(parts[i], '-') {
+        let month = open_exact(parts[i + 1], 2)
+        if month < 1 || month > 12 { return .Some(i + 1) }
+        d.days.push(month)
+        i += 2
+        if open_is_mark(parts[i], '-') {
+            let day = open_exact(parts[i + 1], 2)
+            if day < 1 || day > 31 { return .Some(i + 1) }
+            d.days.push(day)
+            i += 2
+        }
+    }
+    if parts[i] is .End { d.sign = 1; d.hour = 0; d.minute = 0; d.iso = true; return .Some(i) }
+    if !(parts[i] is .Word(w, len) && w == "t" && len == 1) { return .Some(i) }
+    let hour = open_exact(parts[i + 1], 2)
+    if hour < 0 || hour > 24 || !open_is_mark(parts[i + 2], ':') { return .None }
+    let minute = open_exact(parts[i + 3], 2)
+    if minute < 0 || minute > 59 || (hour == 24 && minute != 0) { return .None }
+    d.times.push(hour)
+    d.times.push(minute)
+    i += 4
+    if open_is_mark(parts[i], ':') {
+        let second = open_exact(parts[i + 1], 2)
+        if second < 0 || second > 59 || (hour == 24 && second != 0) { return .None }
+        d.times.push(second)
+        i += 2
+        if open_is_mark(parts[i], '.') {
+            let .Number(n, len) = parts[i + 1] else { return .None }
+            if hour == 24 && n != 0 { return .None }
+            d.times.push(open_thousandths(n, len))
+            i += 2
+        }
+    }
+    if parts[i] is .Word(w, len) && w == "z" && len == 1 {
+        d.sign = 1; d.hour = 0; d.minute = 0
+        i += 1
+    } else if parts[i] is .Mark(m) && (m == '+' || m == '-') {
+        d.sign = if m == '-' { -1 } else { 1 }
+        let both = open_exact(parts[i + 1], 4)
+        if both >= 0 {
+            d.hour = both / 100
+            d.minute = both % 100
+            i += 2
+        } else {
+            d.hour = open_exact(parts[i + 1], 2)
+            if d.hour < 0 || !open_is_mark(parts[i + 2], ':') { return .None }
+            d.minute = open_exact(parts[i + 3], 2)
+            i += 4
+        }
+        if d.hour > 23 || d.minute < 0 || d.minute > 59 { return .None }
+    }
+    if !(parts[i] is .End) { return .None }
+    d.iso = true
+    .Some(i)
+}
+/// The free form, with the rules browsers and Node share: "Feb 29, 2024 10:00 PM GMT+2", "2/29/2024".
+priv fn open_free_date(parts: Vec<DatePart>, from: u64, mut d: DateDraft) -> bool {
+    let i = from
+    let counted = !d.days.is_empty()
+    while !(parts[i] is .End) {
+        let part = parts[i].clone()
+        i += 1
+        match part {
+            .Number(n, _) => {
+                counted = true
+                let t = d.times.len()
+                let expected = (t == 1 && n < 60) || (t == 2 && n < 60) || (t == 3 && n < 1000)
+                if open_is_mark(parts[i], ':') {
+                    i += 1
+                    if open_is_mark(parts[i], ':') {
+                        if t != 0 { return false }
+                        i += 1
+                        d.times.push(n)
+                        d.times.push(0)
+                    } else {
+                        if t >= 4 { return false }
+                        d.times.push(n)
+                        if open_is_mark(parts[i], '.') { i += 1 }
+                    }
+                    continue
+                }
+                let dot = open_is_mark(parts[i], '.')
+                if dot { i += 1 }
+                if dot && expected {
+                    d.times.push(n)
+                    let .Number(ms, len) = parts[i] else { return false }
+                    i += 1
+                    while d.times.len() < 3 { d.times.push(0) }
+                    if d.times.len() < 4 { d.times.push(open_thousandths(ms, len)) }
+                } else if d.sign != 0 && d.hour >= 0 && d.minute < 0 && n < 60 {
+                    d.minute = n
+                } else if expected {
+                    d.times.push(n)
+                    while d.times.len() < 4 { d.times.push(0) }
+                    let fine = match parts[i] {
+                        .End | .Space => true
+                        .Word(w, len) => w == "z" && len == 1
+                        .Mark(m) => m == '+' || m == '-'
+                        .Number(_, _) => false
+                    }
+                    if !fine { return false }
+                } else {
+                    if d.days.len() >= 3 { return false }
+                    d.days.push(n)
+                    if open_is_mark(parts[i], '-') { i += 1 }
+                }
+            }
+            .Word(w, len) => {
+                let month: i64 = match w {
+                    "jan" => 1
+                    "feb" => 2
+                    "mar" => 3
+                    "apr" => 4
+                    "may" => 5
+                    "jun" => 6
+                    "jul" => 7
+                    "aug" => 8
+                    "sep" => 9
+                    "oct" => 10
+                    "nov" => 11
+                    "dec" => 12
+                    _ => 0
+                }
+                let zone: i64 = if len > 3 { 99 } else {
+                    match w {
+                        "utc" | "ut" | "gmt" | "z" => 0
+                        "edt" => -4
+                        "est" | "cdt" => -5
+                        "cst" | "mdt" => -6
+                        "mst" | "pdt" => -7
+                        "pst" => -8
+                        _ => 99
+                    }
+                }
+                if len == 2 && (w == "am" || w == "pm") && !d.times.is_empty() {
+                    d.noon = if w == "pm" { 12 } else { 0 }
+                } else if month > 0 {
+                    d.month = month
+                    if open_is_mark(parts[i], '-') { i += 1 }
+                } else if zone != 99 && counted {
+                    d.sign = if zone < 0 { -1 } else { 1 }
+                    d.hour = if zone < 0 { -zone } else { zone }
+                    d.minute = 0
+                } else if counted || parts[i] is .Number(_, _) {
+                    return false
+                }
+            }
+            .Mark(m) => {
+                let is_sign = m == '+' || m == '-'
+                let is_utc = d.sign != 0 && d.hour == 0 && d.minute == 0
+                if is_sign && (is_utc || !d.times.is_empty()) {
+                    d.sign = if m == '-' { -1 } else { 1 }
+                    counted = true
+                    let n: i64 = 0
+                    let len: u64 = 0
+                    if parts[i] is .Number(v, l) { n = v; len = l; i += 1 }
+                    if open_is_mark(parts[i], ':') {
+                        d.hour = n
+                        d.minute = -1
+                    } else if len == 1 || len == 2 {
+                        d.hour = n
+                        d.minute = 0
+                    } else if len == 3 || len == 4 {
+                        d.hour = n / 100
+                        d.minute = n % 100
+                    } else {
+                        return false
+                    }
+                } else if (is_sign || m == ')') && counted {
+                    return false
+                } else if m == '(' {
+                    let deep: u64 = 1
+                    while deep > 0 && !(parts[i] is .End) {
+                        if open_is_mark(parts[i], '(') { deep += 1 } else if open_is_mark(parts[i], ')') { deep -= 1 }
+                        i += 1
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+pub fn open_read_date(mut vm: Vm, s: str) -> f64 {
+    let parts = open_date_parts(s)
+    let d = DateDraft {}
+    let .Some(from) = open_iso_date(parts, mut d) else { return std.f64.NAN }
+    if !d.iso && !open_free_date(parts, from, mut d) { return std.f64.NAN }
+    if d.days.is_empty() { return std.f64.NAN }
+    let count = d.days.len()
+    while d.days.len() < 3 { d.days.push(1) }
+    let first_is_day = d.days[0] >= 1 && d.days[0] <= 31
+    let (year, month, day): (i64, i64, i64) = if d.month == 0 {
+        if d.iso || !first_is_day { (d.days[0], d.days[1], d.days[2]) } else { (d.days[2], d.days[0], d.days[1]) }
+    } else if count == 1 {
+        (d.days[1], d.month, d.days[0])
+    } else if !first_is_day {
+        (d.days[0], d.month, d.days[1])
+    } else {
+        (d.days[1], d.month, d.days[0])
+    }
+    if !d.iso {
+        if year >= 0 && year <= 49 { year += 2000 } else if year >= 50 && year <= 99 { year += 1900 }
+    }
+    if month < 1 || month > 12 || day < 1 || day > 31 { return std.f64.NAN }
+    while d.times.len() < 4 { d.times.push(0) }
+    let hour = d.times[0]
+    if d.noon >= 0 {
+        if hour < 0 || hour > 12 { return std.f64.NAN }
+        hour = hour % 12 + d.noon
+    }
+    let whole = d.times[1] == 0 && d.times[2] == 0 && d.times[3] == 0
+    if hour > 24 || (hour == 24 && !whole) || d.times[1] > 59 || d.times[2] > 59 || d.times[3] > 999 { return std.f64.NAN }
+    let ms = date_make_day_exact_year_ms(year.to_f64(), (month - 1).to_f64(), day.to_f64(), hour.to_f64(), d.times[1].to_f64(), d.times[2].to_f64(), d.times[3].to_f64())
+    if d.sign == 0 { return open_to_utc(mut vm, ms) }
+    let away = (if d.hour < 0 { 0i64 } else { d.hour }) * 60 + (if d.minute < 0 { 0i64 } else { d.minute })
+    normalize_date_ms(ms - (d.sign * away * 60000).to_f64())
+}
+
+// ---- Numbers --------------------------------------------------------------------
+
+/// `n.toString(radix)`: as few digits after the point as tell this number from its neighbours.
+priv fn open_radix(n: f64, radix: u32) -> str {
+    let size = std.f64.abs(n)
+    let whole = std.f64.floor(size)
+    let rest = size - whole
+    let delta = 0.5 * (std.f64.from_bits(std.f64.to_bits(size) + 1) - size)
+    if delta < std.f64.from_bits(1) { delta = std.f64.from_bits(1) }
+    let base = radix.to_f64()
+    let tail: Vec<u64> = []
+    while rest >= delta {
+        rest = rest * base
+        delta = delta * base
+        let digit = std.f64.floor(rest)
+        tail.push(digit.to_u64())
+        rest -= digit
+        if (rest > 0.5 || (rest == 0.5 && digit.to_u64() % 2 == 1)) && rest + delta > 1.0 {
+            // Round up, which may carry into the digits before.
+            while !tail.is_empty() && tail[tail.len() - 1] + 1 == radix.to_u64() { tail.truncate(tail.len() - 1) }
+            if tail.is_empty() { whole += 1.0 } else { tail[tail.len() - 1] = tail[tail.len() - 1] + 1 }
+            break
+        }
+    }
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    let head: Vec<u64> = []
+    // Digits that a number this large doesn't hold are zeros.
+    while whole / base >= 9007199254740992.0 { whole = whole / base; head.push(0) }
+    loop {
+        let digit = whole % base
+        head.push(std.f64.floor(digit).to_u64())
+        whole = (whole - digit) / base
+        if whole <= 0.0 { break }
+    }
+    let out = std.bytes.Bytes.with_capacity(head.len() + tail.len() + 2)
+    if n < 0.0 { out.push_byte('-') }
+    let i = head.len()
+    while i > 0 { i -= 1; out.push_byte(digits.byte(head[i])) }
+    if !tail.is_empty() { out.push_byte('.') }
+    for d in tail { out.push_byte(digits.byte(d)) }
+    out.to_str() ?? "0"
+}
+
+// ---- Regular expressions ----------------------------------------------------------
+
+/// What a character outside ASCII counts as when case is ignored: its upper case, unless that is several characters or ASCII.
+priv fn open_fold(cp: u32) -> u32 {
+    let upper = js_to_upper_str(std.text.from_scalar(cp))
+    let big = str_chars(upper)
+    if big.len() != 1 || big[0] < 128 { cp } else { big[0] }
+}
+/// Whether a class such as `[à-ý]` has the character in one of its cases.
+priv fn open_class_has(cp: u32, ranges: Vec<(u32, u32)>, escapes: Vec<u8>, unicode_ic: bool) -> bool {
+    if bt_match_class_cp(cp, false, ranges, escapes, false, unicode_ic) { return true }
+    let upper = open_fold(cp)
+    let small = str_chars(std.text.lower(std.text.from_scalar(upper)))
+    for r in ranges {
+        if upper >= r.0 && upper <= r.1 { return true }
+        if small.len() == 1 && small[0] >= 128 && small[0] >= r.0 && small[0] <= r.1 && open_fold(small[0]) == upper { return true }
+    }
+    false
+}
+
+// ---- The order of words --------------------------------------------------------------
+
+/// Each character's [letter, accent, variant * 4 + size]. `plain` covers the first 0x3100 characters.
+pub struct Order {
+    priv plain: Vec<(u32, u32, u32)> = []
+    priv far: Map<u32, (u32, u32, u32)> = Map.new()
+    /// Characters that count as several.
+    priv joined: Map<u32, Vec<(u32, u32, u32)>> = Map.new()
+    /// A letter and a mark (letter * 2048 + mark) that together are a letter of their own.
+    priv own: Map<u32, u32> = Map.new()
+}
+const JOINED: u32 = 4294967295
+priv fn open_base36(s: str) -> u32 {
+    let n: u32 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        n = n * 36 + (if b >= 'a' { b - 'a' + 10 } else { b - '0' }).to_u32()
+    }
+    n
+}
+priv fn open_make_order() -> Order {
+    let out = Order {}
+    for _ in 0..12544 { out.plain.push((0, 0, 0)) }
+    let later: Vec<(u32, u32, Vec<u32>)> = []
+    let cp: u32 = 0
+    for entry in OPEN_ORDER.split(",") {
+        let parts = entry.split(" ")
+        cp += open_base36(parts[0])
+        if parts[1].starts_with("=") {
+            let list: Vec<u32> = []
+            for i in 2..parts.len() { list.push(open_base36(parts[i])) }
+            later.push((cp, (parts[1].byte(1) - '0').to_u32(), move list))
+            continue
+        }
+        // Places are moved up in steps, to leave room for emoji after the signs and for Korean before Japanese.
+        let p = open_base36(parts[1])
+        if p >= OPEN_KANA { p += 2097152 } else if p >= OPEN_ZERO { p += 524288 } else if p > OPEN_SIGNS { p += 262144 }
+        let w: (u32, u32, u32) = if parts.len() > 2 { (p, open_base36(parts[2]), open_base36(parts[3])) } else { (p, 1, 4) }
+        if cp < 12544 { out.plain[cp.to_u64()] = w } else { out.far.insert(cp, w) }
+    }
+    for (c, more, list) in later {
+        let all: Vec<(u32, u32, u32)> = []
+        for x in list {
+            let (p, s, t) = open_place(out, x)
+            all.push((p, if more == 2 { s + 500 } else { s }, if more == 1 { t + 2000 } else { t }))
+        }
+        out.joined.insert(c, move all)
+        if c < 12544 { out.plain[c.to_u64()] = (JOINED, 0, 0) } else { out.far.insert(c, (JOINED, 0, 0)) }
+    }
+    for entry in OPEN_OWN.split(",") {
+        let parts = entry.split(" ")
+        out.own.insert(open_base36(parts[0]) * 2048 + open_base36(parts[1]), open_base36(parts[2]))
+    }
+    out
+}
+priv fn open_place(order: Order, cp: u32) -> (u32, u32, u32) {
+    if cp < 12544 {
+        let w = order.plain[cp.to_u64()]
+        if w.0 != 0 || w.1 != 0 { return w }
+        // Control characters count for nothing; other characters that aren't in the table follow the known ones.
+        if cp < 160 { return w }
+    } else if (try order.far.get(cp)).ok() is .Some(w) {
+        return w
+    }
+    if cp >= 126976 && cp < 131072 { return (65536 + cp - 126976, 1, 1) }
+    if cp >= 4352 && cp < 4608 { return (1048576 + cp - 4352, 1, 1) }
+    // The other letters of Chinese dictionaries, and Yi, stand between Japanese and Chinese.
+    if (cp >= 12549 && cp <= 12591) || (cp >= 12704 && cp <= 12735) || (cp >= 40960 && cp < 42192) { return (2621440 + cp, 1, 1) }
+    if (cp >= 13312 && cp < 40960) || cp >= 131072 { return (3145728 + cp, 1, 1) }
+    (1114112 + cp, 1, 1)
+}
+/// The digits that `numeric` reads as numbers.
+priv fn open_is_digit(cp: u32) -> bool {
+    (cp >= 48 && cp < 58) || (cp >= 65296 && cp < 65306) || (cp >= 1632 && cp < 1642) || (cp >= 1776 && cp < 1786) || (cp >= 2406 && cp < 2416)
+}
+/// The places of a text's characters. With `numeric`, a number counts as how long it is and then its digits, without zeros in front.
+priv fn open_places(order: Order, s: str, ignore_marks: bool, numeric: bool) -> Vec<(u32, u32, u32)> {
+    let zero = OPEN_ZERO + 524288
+    let out: Vec<(u32, u32, u32)> = []
+    let chars = str_chars(s)
+    let quiet = false
+    let i: u64 = 0
+    while i < chars.len() {
+        let cp = chars[i]
+        i += 1
+        if numeric && open_is_digit(cp) {
+            let run: Vec<u32> = [open_place(order, cp).0]
+            while i < chars.len() && open_is_digit(chars[i]) { run.push(open_place(order, chars[i]).0); i += 1 }
+            let from: u64 = 0
+            while from + 1 < run.len() && run[from] == zero { from += 1 }
+            let size = run.len() - from
+            out.push((zero - 1000 + (if size > 900 { 900 } else { size }).to_u32(), 1, 4))
+            for k in from..run.len() { out.push((run[k], 1, 4)) }
+            quiet = false
+            continue
+        }
+        if cp >= 44032 && cp <= 55203 {
+            // A Korean syllable counts as its two or three parts.
+            let n = cp - 44032
+            out.push((1048576 + n / 588, 1, 1))
+            out.push((1048673 + n % 588 / 28, 1, 1))
+            if n % 28 != 0 { out.push((1048743 + n % 28, 1, 1)) }
+            quiet = false
+            continue
+        }
+        if i < chars.len() && cp < 2048 && chars[i] >= 768 && chars[i] < 1632 {
+            if (try order.own.get(cp * 2048 + chars[i])).ok() is .Some(both) { cp = both; i += 1 }
+        }
+        let list: Vec<(u32, u32, u32)> = [open_place(order, cp)]
+        if list[0].0 == JOINED { if (try order.joined.get(cp)).ok() is .Some(several) { list = several.clone() } }
+        for w in list {
+            if w.0 == 0 && w.1 == 0 { continue }
+            if ignore_marks {
+                // Punctuation, and accents that follow it, count for nothing.
+                if w.0 != 0 && w.0 <= OPEN_MARKS { quiet = true; continue }
+                if w.0 == 0 && quiet { continue }
+                quiet = false
+            }
+            out.push(w)
+        }
+    }
+    out
+}
+priv fn open_letters(list: Vec<(u32, u32, u32)>) -> Vec<(u32, u32, u32)> {
+    let out: Vec<(u32, u32, u32)> = []
+    for w in list { if w.0 != 0 { out.push(w) } }
+    out
+}
+priv fn open_compare_letters(a: Vec<(u32, u32, u32)>, b: Vec<(u32, u32, u32)>) -> i32 {
+    for i in 0..(if a.len() < b.len() { a.len() } else { b.len() }) { if a[i].0 != b[i].0 { return if a[i].0 < b[i].0 { -1 } else { 1 } } }
+    if a.len() < b.len() { -1 } else if a.len() > b.len() { 1 } else { 0 }
+}
+/// Compares two texts the way `localeCompare` and `Intl.Collator` do in English.
+priv fn open_collate(mut vm: Vm, a: str, b: str, cfg: ColConfig) -> i32 {
+    if a == b { return 0 }
+    if a.is_empty() { return -1 }
+    if b.is_empty() { return 1 }
+    // The engine knows German phone book order; upper case first is its own too.
+    if cfg.case_first == "upper" || cfg.collation == "phonebk" || (cfg.usage == "search" && cfg.locale.starts_with("de")) { return col_compare_strings_ex(a, b, cfg) }
+    if vm.kept.order.is_none() { vm.kept.order = .Some(open_make_order()) }
+    let .Some(order) = vm.kept.order else { return 0 }
+    let x = open_places(order, a, cfg.ignore_punct, cfg.numeric)
+    let y = open_places(order, b, cfg.ignore_punct, cfg.numeric)
+    let xs = open_letters(x)
+    let ys = open_letters(y)
+    let first = open_compare_letters(xs, ys)
+    if first != 0 || cfg.sensitivity == "base" { return first }
+    if cfg.sensitivity != "case" {
+        for i in 0..(if x.len() < y.len() { x.len() } else { y.len() }) {
+            if x[i].1 != y[i].1 { return if x[i].1 < y[i].1 { -1 } else { 1 } }
+        }
+        if x.len() != y.len() { return if x.len() < y.len() { -1 } else { 1 } }
+        if cfg.sensitivity == "accent" { return 0 }
+        for i in 0..x.len() { if x[i].2 != y[i].2 { return if x[i].2 < y[i].2 { -1 } else { 1 } } }
+        return 0
+    }
+    for i in 0..(if xs.len() < ys.len() { xs.len() } else { ys.len() }) { if xs[i].2 % 4 != ys[i].2 % 4 { return if xs[i].2 % 4 < ys[i].2 % 4 { -1 } else { 1 } } }
+    0
+}
+priv fn open_compare_words(mut vm: Vm, a: str, b: str) -> Value {
+    let cfg = ColConfig { sensitivity: "variant", ignore_punct: false, numeric: false, case_first: "false", collation: "default", usage: "sort", locale: "en" }
+    .Number(open_collate(mut vm, a, b, cfg).to_f64())
+}
