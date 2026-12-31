@@ -2,10 +2,13 @@
 declare module "node:fs" {
   export function readFileSync(path: string, encoding: "utf8"): string;
   export function writeFileSync(path: string, data: string): void;
+  export const realpathSync: { (path: string): string; native(path: string): string };
   export function existsSync(path: string): boolean;
   export function mkdirSync(path: string, options: { recursive: boolean }): void;
   export function statSync(path: string): { isDirectory(): boolean; isFile(): boolean };
+  export function statSync(path: string, options: { throwIfNoEntry: false }): { isDirectory(): boolean; isFile(): boolean } | undefined;
   export function readdirSync(path: string): string[];
+  export function readdirSync(path: string, options: { withFileTypes: true }): { name: string; isDirectory(): boolean; isFile(): boolean }[];
   export function cpSync(from: string, to: string, options: { recursive: boolean }): void;
   export function openSync(path: string, flags: string): number;
   export function readSync(file: number, into: Bytes, offset: number, length: number, position: number): number;

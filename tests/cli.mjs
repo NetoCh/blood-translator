@@ -1,6 +1,6 @@
 // Tests the command itself: which file it starts with, what it says, and whether the programs it builds run.
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -73,7 +73,16 @@ if (process.argv[2] !== "--quick") {
   r = await run(dir, "build", "-o", "out file");
   check("build again", r.code === 0 && !r.err.includes("The first time"), `exit ${r.code}\n${r.err}`);
 }
-let r = await run(top, "--help");
+// pnpm: a package is a link, and what it needs lies next to the place the link leads to.
+const linked = project({
+  "package.json": { type: "module" }, "main.js": "import { a } from 'a'; console.log(a);",
+  "node_modules/.pnpm/a@1/node_modules/a/package.json": { type: "module", exports: "./a.js" }, "node_modules/.pnpm/a@1/node_modules/a/a.js": "export { b as a } from 'b';",
+  "node_modules/.pnpm/a@1/node_modules/b/package.json": { type: "module", exports: "./b.js" }, "node_modules/.pnpm/a@1/node_modules/b/b.js": "export const b = 1;",
+});
+symlinkSync(join(linked, "node_modules/.pnpm/a@1/node_modules/a"), join(linked, "node_modules/a"));
+let r = await run(linked, "check");
+check("linked packages", r.code === 0 && r.err.includes("3 files can be translated"), r.err);
+r = await run(top, "--help");
 check("help", r.code === 0 && r.out.includes("blood-translator check"), r.out + r.err);
 r = await run(top, "bild");
 check("unknown command", r.code === 2 && r.err.includes('no command "bild"'), r.err);

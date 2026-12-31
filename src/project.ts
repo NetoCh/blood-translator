@@ -1,6 +1,6 @@
 // Finds the file a project starts with, from what the project says about itself.
 import ts from "typescript";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { Refused } from "./load.js";
 
@@ -23,7 +23,7 @@ export function findStart(path: string): Start {
   if (!existsSync(path)) throw new Refused(`There is no ${path}`);
   if (!isFolder(path)) {
     if (!code.test(path)) throw new Refused(`${path} is no TypeScript or JavaScript file`);
-    return { file: resolve(path), why: "named", name: basename(path).replace(code, "") };
+    return { file: realpathSync(path), why: "named", name: basename(path).replace(code, "") };
   }
   const folder = resolve(path), root = projectOf(folder);
   let pkg: Record<string, any> = {};
@@ -33,7 +33,7 @@ export function findStart(path: string): Start {
   }
   const home = root ?? folder;
   const name = (typeof pkg.name === "string" && pkg.name.replace(/^@[^/]*\//, "") || basename(home)).replace(/[^\w.-]/g, "-") || "program";
-  const start = (file: string, why: string): Start => ({ file, why, name });
+  const start = (file: string, why: string): Start => ({ file: realpathSync(file), why, name });
 
   if (root) {
     for (const key of ["start", "dev"]) {

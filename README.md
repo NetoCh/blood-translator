@@ -25,7 +25,7 @@ In the folder of a project:
 
 | Command | What it does |
 |---|---|
-| `blood-translator check` | Says whether the project can be translated, and lists everything that is missing. Takes seconds and changes nothing |
+| `blood-translator check` | Says whether the project can be translated, and lists everything that is missing. Changes nothing. Takes seconds, or under a minute with hundreds of files in a Windows folder |
 | `blood-translator run` | Builds the project and runs it |
 | `blood-translator build` | Builds a Linux program next to the project. `--release` makes a faster one, `-o NAME` names it |
 
